@@ -38,7 +38,6 @@ import java.util.function.Supplier;
  */
 final class MacControls extends FrameLayout {
     // USB HID Keyboard/Keypad usage codes (page 0x07).
-    private static final int HID_RETURN = PanelLink.USAGE_RETURN;
     private static final int HID_ESCAPE = 0x29;
     private static final int HID_BACKSPACE = 0x2A;
     private static final int HID_TAB = 0x2B;
@@ -553,48 +552,8 @@ final class MacControls extends FrameLayout {
     }
 
     private void typeChar(char c) {
-        if (c == '\n' || c == '\r') { tapHid(HID_RETURN, false); return; }
-        if (c == '\t') { tapHid(HID_TAB, false); return; }
-        if (c == ' ') { tapHid(HID_SPACE, false); return; }
-        if (c >= 'a' && c <= 'z') { tapHid(0x04 + (c - 'a'), false); return; }
-        if (c >= 'A' && c <= 'Z') { tapHid(0x04 + (c - 'A'), true); return; }
-        if (c >= '1' && c <= '9') { tapHid(0x1E + (c - '1'), false); return; }
-        if (c == '0') { tapHid(0x27, false); return; }
-        switch (c) {
-            case '!': tapHid(0x1E, true); break;
-            case '@': tapHid(0x1F, true); break;
-            case '#': tapHid(0x20, true); break;
-            case '$': tapHid(0x21, true); break;
-            case '%': tapHid(0x22, true); break;
-            case '^': tapHid(0x23, true); break;
-            case '&': tapHid(0x24, true); break;
-            case '*': tapHid(0x25, true); break;
-            case '(': tapHid(0x26, true); break;
-            case ')': tapHid(0x27, true); break;
-            case '-': tapHid(0x2D, false); break;
-            case '_': tapHid(0x2D, true); break;
-            case '=': tapHid(0x2E, false); break;
-            case '+': tapHid(0x2E, true); break;
-            case '[': tapHid(0x2F, false); break;
-            case '{': tapHid(0x2F, true); break;
-            case ']': tapHid(0x30, false); break;
-            case '}': tapHid(0x30, true); break;
-            case '\\': tapHid(0x31, false); break;
-            case '|': tapHid(0x31, true); break;
-            case ';': tapHid(0x33, false); break;
-            case ':': tapHid(0x33, true); break;
-            case '\'': tapHid(0x34, false); break;
-            case '"': tapHid(0x34, true); break;
-            case '`': tapHid(0x35, false); break;
-            case '~': tapHid(0x35, true); break;
-            case ',': tapHid(0x36, false); break;
-            case '<': tapHid(0x36, true); break;
-            case '.': tapHid(0x37, false); break;
-            case '>': tapHid(0x37, true); break;
-            case '/': tapHid(0x38, false); break;
-            case '?': tapHid(0x38, true); break;
-            default: break;
-        }
+        int key = MacKeyMap.charKey(c);
+        if (key != 0) tapHid(MacKeyMap.charUsage(key), MacKeyMap.charShifted(key));
     }
 
     private TextView keyChip(String label, OnClickListener click) {
