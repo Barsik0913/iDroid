@@ -72,6 +72,7 @@ HOST_TESTS="
   inocachetest
   procpathtest
   fchmodexttest
+  macosdownloadtest
 "
 
 have_prebuilt_tests() {
@@ -186,6 +187,7 @@ if [ -x "$CXX" ]; then
   link_test inocachetest   tests/host/inocachetest.cpp "$OBJ/bsd_fs.o" "$OBJ/path.o" "$OBJ/darwin.o" "$OBJ/shm.o" "$OBJ/counter.o"
   link_test procpathtest   tests/host/procpathtest.cpp "$OBJ/proc.o" "$OBJ/path.o" "$OBJ/darwin.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/commpage.o"
   link_test fchmodexttest  tests/host/fchmodexttest.cpp "$OBJ/bsd_fs.o" "$OBJ/path.o" "$OBJ/darwin.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/proc.o" "$OBJ/cred.o" "$OBJ/commpage.o"
+  link_test macosdownloadtest tests/host/macosdownloadtest.cpp
   wait_pool
   rm -rf "$OBJ"
 elif [ "$1" = build ] || [ "$TARGET" != local ]; then
@@ -339,6 +341,11 @@ if [ "$TARGET" = local ] && [ ! -x build/host/fchmodexttest ]; then
     tests/host/fchmodexttest.cpp kernel/bsd_fs.cpp kernel/path.cpp kernel/darwin.cpp \
     kernel/shm.cpp kernel/counter.cpp kernel/proc.cpp kernel/cred.cpp kernel/commpage.cpp \
     -o build/host/fchmodexttest
+fi
+# The download handoff is header-only: it needs nothing of the kernel.
+if [ "$TARGET" = local ] && [ ! -x build/host/macosdownloadtest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
+    tests/host/macosdownloadtest.cpp -o build/host/macosdownloadtest
 fi
 # Exercise the native Linux workqueue and its guest upcall, with no firmware.
 if [ "$TARGET" = local ] && [ ! -x build/host/workqtest ]; then
