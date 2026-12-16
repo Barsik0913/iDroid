@@ -23,9 +23,9 @@ namespace idroid::download {
 // download had before the name collided, so the two need not match.
 inline bool bundle(std::string_view path) {
   size_t last = path.find_last_of('/');
-  if (last == path.npos || last + 1 == path.size()) return false;
-  size_t before = path.rfind('/', last);
-  std::string_view folder = path.substr(before + 1, last - before);
+  if (last == path.npos || last + 1 == path.size() || last == 0) return false;
+  size_t before = path.rfind('/', last - 1);  // the '/' that opens the folder itself
+  std::string_view folder = path.substr(before + 1, last - before - 1);
   return folder.size() > 9 && folder.ends_with(".download");
 }
 
@@ -43,7 +43,8 @@ inline bool writer(const char* exe, const char* path, int flags) {
 inline bool mover(const char* exe) {
   std::string_view e(exe);
   return e.ends_with("/com.apple.DocumentManagerCore.Downloads") ||
-         e.ends_with("/com.apple.Safari.SandboxBroker") || e.ends_with("/com.apple.Safari");
+         e.ends_with("/com.apple.Safari.SandboxBroker") ||
+         e.ends_with("/com.apple.Safari") || e.ends_with("/MacOS/Safari");
 }
 
 // Whether exe publishes a staged download at path, by cloning it or by renaming

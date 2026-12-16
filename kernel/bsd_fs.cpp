@@ -1156,8 +1156,9 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       // A mover publishes a download it staged in its bundle: wait for the
       // producer's last write before the name changes. A stalled producer only
       // delays the move, it does not fail it - the rename goes ahead either way.
+      // O_NONBLOCK, so a name that is not an ordinary file cannot hang the move.
       if (download::importing(g_exe_path, hp)) {
-        int in = open(hp, O_RDONLY | O_CLOEXEC);
+        int in = open(hp, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (in >= 0) {
           int error = download::settled(in);
           close(in);
