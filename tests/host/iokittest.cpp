@@ -636,6 +636,32 @@ int main() {
            child > 0 && waitpid(child, &status, 0) == child && status == 0, 1);
   }
 
+  // The disk images controller macOS looks up before mounting an image: published on a macOS
+  // registry, absent on an iOS one. A child answers the search the guest makes and the
+  // superclass lookup that walks the chain such a match tests, and exits 0 only on the exact
+  // pair its identity owes: a port and "IOService" on macOS, no port and kIOReturnNotFound
+  // on iOS. Any other result of either call, a crash or a failed fork then exits 1.
+  std::string imagesClass, imagesMatch;
+  putCStr(imagesClass, "AppleDiskImagesController");
+  putCStr(imagesMatch, "<dict><key>IOProviderClass</key><string>AppleDiskImagesController</string></dict>");
+  for (bool mac : {false, true}) {
+    pid_t child = fork();
+    if (child == 0) {
+      g_test_mac = mac;
+      std::vector<uint32_t> ports;
+      std::string sup;
+      const int32_t match = ask(2873, 0, imagesMatch, nullptr, mig::Kobj::kIoMain, &ports);
+      const int32_t ret = ask(2860, 0, imagesClass, &sup, mig::Kobj::kIoMain);
+      bool exact = match == 0 && ports.size() == 1;
+      if (mac) exact = exact && ports[0] >= 0x4000 && ret == 0 && cstrFrom(sup) == "IOService";
+      else exact = exact && ports[0] == 0 && ret == notFound;
+      _exit(exact ? 0 : 1);
+    }
+    int status = 0;
+    expect(mac ? "macOS has the disk images controller" : "iOS has no disk images controller",
+           child > 0 && waitpid(child, &status, 0) == child && status == 0, 1);
+  }
+
   // Run before the parent's first IOKit call so these threads race on load().
   pthread_t threads[kThreads];
   for (int i = 0; i < kThreads; ++i)

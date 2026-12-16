@@ -539,6 +539,13 @@ void add_virtual_services() {
     g_nodes.push_back(std::move(n));
   };
 
+  auto str = [](const char* s) {
+    Value v;
+    v.t = Value::kString;
+    v.s = s;
+    return v;
+  };
+
   Node hid;
   hid.name = hid.cls = "IOHIDResource";
   hid.chain = {"IOHIDResource", "IOService", "IORegistryEntry", "OSObject"};
@@ -549,16 +556,19 @@ void add_virtual_services() {
     disk.name = disk.cls = "IOBlockStorageDriver";
     disk.chain = {"IOBlockStorageDriver", "IOService", "IORegistryEntry", "OSObject"};
     publish(std::move(disk));
+
+    // macOS looks this controller up in the registry before it mounts an image, and a search
+    // that finds nothing leaves no volume. Added here rather than by fwprep so that a root
+    // prepared before has it too; IOResources is its provider, as the network stack's is.
+    Node images;
+    images.name = images.cls = "AppleDiskImagesController";
+    images.chain = {"AppleDiskImagesController", "IOService", "IORegistryEntry", "OSObject"};
+    images.props.dict = {{"IOProviderClass", str("IOResources")}};
+    publish(std::move(images));
   }
 
   // Metal looks up the guest driver bundle on an IOAcceleratorES service.
   if (!gpu::present()) return;
-  auto str = [](const char* s) {
-    Value v;
-    v.t = Value::kString;
-    v.s = s;
-    return v;
-  };
   Node n;
   n.name = n.cls = "RgfxAccelerator";
   n.chain = {"RgfxAccelerator", "IOGPU", gpu::kServiceClass, "IOGraphicsAccelerator2",
