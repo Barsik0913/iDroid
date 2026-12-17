@@ -465,6 +465,10 @@ __attribute__((noinline)) void deliver_pending_guest_signal(ThreadHost* th, ucon
     proc::reap_auto_reaped_children();
   }
   if (!th) return;
+  if (th->signals_off) {  // __disable_threadsignal: nothing is delivered to this thread
+    __atomic_store_n(&th->pending_sigs, 0, __ATOMIC_RELEASE);
+    return;
+  }
   const bool from_sigsuspend = th->has_sigsuspend_restore != 0;
   const uint32_t check_mask = from_sigsuspend ? th->sigsuspend_temp_mask : th->guest_sigmask;
   const uint32_t restore_mask = from_sigsuspend ? th->sigsuspend_restore_mask : th->guest_sigmask;
@@ -947,6 +951,7 @@ ThreadHost* thread_prepare() {
   th->sigsuspend_temp_mask = 0;
   th->has_sigsuspend_restore = 0;
   th->on_altstack = 0;
+  th->signals_off = 0;
   th->altstack_sp = 0;
   th->altstack_size = 0;
   th->altstack_flags = kDarwinSsDisable;
@@ -1496,6 +1501,8 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
     }
     ThreadHost* th = current_thread();
     if (!th) th = g_tls_th;
+    // A thread that took __disable_threadsignal takes no signal, so it is not queued for either.
+    if (th && th->signals_off) return;
     if (vm::in_guest(pc) && th && g_sigact_lock.exchange(1, std::memory_order_acquire) == 0) {
       GuestSigAction act = g_guest_actions[dsig];
       if (act.handler > 1 && (act.flags & kDarwinSaResethand)) {

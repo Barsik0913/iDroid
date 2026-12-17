@@ -42,7 +42,8 @@ struct ThreadHost {
   uint32_t sigsuspend_temp_mask;
   uint8_t has_sigsuspend_restore;
   uint8_t on_altstack;
-  uint8_t _sig_pad[2];
+  uint8_t signals_off;  // __disable_threadsignal: no signal is delivered to this thread
+  uint8_t _sig_pad[1];
   uint64_t altstack_sp;
   uint64_t altstack_size;
   int32_t altstack_flags;
@@ -140,6 +141,17 @@ void guest_signals_set_mask(ThreadHost* th, uint32_t dmask);
 void guest_signals_reset_default(uint32_t dmask);
 void guest_signals_on_fork(ThreadHost* th);
 void guest_signals_on_exec(ThreadHost* th);
+
+// __disable_threadsignal (syscall 331) on the calling thread: no signal is delivered to it from
+// then on, and whatever was pending for it is dropped. XNU marks the thread's mask invalid
+// (UT_NO_SIGMASK, "exited thread; invalid sigmask") and skips its delivery, so a signal aimed at
+// such a thread is refused rather than queued. Kept inline here so tests/host can run it.
+inline void guest_disable_threadsignal(ThreadHost* th) {
+  if (!th) return;
+  th->signals_off = 1;
+  __atomic_store_n(&th->pending_sigs, 0, __ATOMIC_RELEASE);
+}
+inline bool guest_signals_off(const ThreadHost* th) { return th != nullptr && th->signals_off != 0; }
 
 // pthread_create for every thread of the kernel's: it starts with kDumpSignal blocked (a
 // thread that will run guest code takes it in thread_prepare).
