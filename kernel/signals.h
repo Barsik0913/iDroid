@@ -3,11 +3,18 @@
 #pragma once
 #include <cstdint>
 #include <pthread.h>
+#include <signal.h>
 #include <ucontext.h>
 
 // The process-wide pending Darwin signal bits (signals.cpp): a signal meant for the process, or
 // one landing on a thread that took __disable_threadsignal, stands here for a thread to take.
 extern "C" uint32_t g_pending_guest_sigs;
+// What a signal carried when it was handed onward from a thread that takes no more signals
+// (signals.cpp): a signal re-sent with kill() arrives as a self-sent SI_USER, so the original
+// siginfo and sender stay here once for the thread that receives it to read.
+extern siginfo_t g_pending_siginfo[32];
+extern int32_t g_pending_sender_pid[32];
+extern uint8_t g_forwarded_siginfo[32];
 
 namespace idroid {
 
@@ -165,6 +172,12 @@ void guest_signals_reset_default(uint32_t dmask);
 void guest_signals_on_fork(ThreadHost* th);
 void guest_signals_on_exec(ThreadHost* th);
 
+// Hold every signal a guest can catch on the calling host thread; `saved` receives the mask the
+// call replaced. A thread that must not be chosen for a guest signal -- one that took
+// __disable_threadsignal, or a parked workqueue worker -- holds them while it cannot take one, so
+// Linux gives such a signal to another thread of the process instead of stranding it here.
+void block_deliverable_signals_on_host(sigset_t* saved = nullptr);
+void restore_host_sigmask(const sigset_t& saved);
 
 
 // __disable_threadsignal (syscall 331) on the calling thread: from then on no signal is delivered

@@ -49,6 +49,12 @@ extern "C" __attribute__((visibility("hidden"))) uint8_t g_need_reap_children = 
 // Read by the clock fast path in entry.S as one byte, like g_need_reap_children.
 extern "C" __attribute__((visibility("hidden"))) std::atomic<bool> g_sigchld_autoreap{false};
 static_assert(sizeof(std::atomic<bool>) == 1 && std::atomic<bool>::is_always_lock_free);
+// What a signal carried when it was handed onward from a thread that takes no more signals: it
+// arrives elsewhere as a self-sent SI_USER, so that arrival keeps the siginfo and sender already
+// standing here instead of overwriting them, and consumes them once (kernel/signals.h).
+siginfo_t g_pending_siginfo[32];
+int32_t g_pending_sender_pid[32];
+uint8_t g_forwarded_siginfo[32];
 
 namespace idroid {
 namespace d = darwin;
@@ -101,6 +107,25 @@ static void dump_signal_mask(int how) {
   pthread_sigmask(how, &set, nullptr);
 }
 extern char g_exe_path[1024];
+
+// A thread that took __disable_threadsignal takes no guest signal, so its host thread blocks
+// every guest signal it can no longer take: Linux then stops choosing it for a signal aimed at
+// the process and gives it to another thread of the process instead.
+// __disable_threadsignal runs this before its state change publishes itself, so a signal that
+// arrives while the change runs cannot find the thread still taking signals and stand on it.
+void block_deliverable_signals_on_host(sigset_t* saved) {
+  sigset_t all{};
+  sigemptyset(&all);
+  for (int dsig : kDeliverableDarwinSigs) {
+    int lsig = proc::darwin_signal_to_linux(dsig);
+    if (lsig > 0) sigaddset(&all, lsig);
+  }
+  pthread_sigmask(SIG_BLOCK, &all, saved);
+}
+
+void restore_host_sigmask(const sigset_t& saved) {
+  pthread_sigmask(SIG_SETMASK, &saved, nullptr);
+}
 
 namespace {
 
@@ -298,8 +323,6 @@ struct GuestSigAction {
 GuestSigAction g_guest_actions[32];
 std::atomic<int> g_sigact_lock{0};
 std::atomic<bool> g_sigchld_caught{false};
-siginfo_t g_pending_siginfo[32];
-int32_t g_pending_sender_pid[32];
 
 int32_t translate_sender_pid(const siginfo_t* lsi) {
   if (!lsi) return 0;
@@ -325,20 +348,6 @@ fpsimd_context* find_fpsimd(mcontext_t& m) {
   return nullptr;
 }
 
-// A thread that took __disable_threadsignal takes no guest signal, so its host thread blocks
-// every guest signal it can no longer take: Linux then stops choosing it for a signal aimed at
-// the process and gives it to another thread of the process instead.
-// __disable_threadsignal runs this before its state change publishes itself, so a signal that
-// arrives while the change runs cannot find the thread still taking signals and stand on it.
-static void block_guest_signals_on_host() {
-  sigset_t all{};
-  sigemptyset(&all);
-  for (int dsig : kDeliverableDarwinSigs) {
-    int lsig = proc::darwin_signal_to_linux(dsig);
-    if (lsig > 0) sigaddset(&all, lsig);
-  }
-  pthread_sigmask(SIG_BLOCK, &all, nullptr);
-}
 
 void sync_host_sigmask(uint32_t dmask, ThreadHost* th) {
   const bool off = guest_signals_off(th);
@@ -1502,6 +1511,16 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
     // its own number and leaves it blocked here, so Linux gives it to another thread of the
     // process -- and one waiting in sigsuspend wakes for it without any internal signal.
     if (guest_signals_off(th)) {
+      // What the signal carried stands here once: the re-sent signal arrives on another thread as
+      // a self-sent SI_USER, so that thread reads this siginfo and sender instead of its own.
+      if (si) g_pending_siginfo[dsig] = *si;
+      g_pending_sender_pid[dsig] = sender_pid;
+      __atomic_store_n(&g_forwarded_siginfo[dsig], 1, __ATOMIC_RELEASE);
+      // Block it here before the re-send, so an SA_NODEFER handler cannot receive it again.
+      sigset_t one{};
+      sigemptyset(&one);
+      sigaddset(&one, sig);
+      pthread_sigmask(SIG_BLOCK, &one, nullptr);
       sigaddset(&uc->uc_sigmask, sig);
       kill(getpid(), sig);
       return;
@@ -1527,8 +1546,13 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
         !g_sigchld_caught.load(std::memory_order_acquire)) {
       return;
     }
-    if (si) g_pending_siginfo[dsig] = *si;
-    g_pending_sender_pid[dsig] = sender_pid;
+    // A signal handed onward from a thread that takes no more signals already carries what it
+    // carried; this arrival is a self-sent SI_USER, so it keeps that and consumes it once.
+    if (!__atomic_load_n(&g_forwarded_siginfo[dsig], __ATOMIC_ACQUIRE)) {
+      if (si) g_pending_siginfo[dsig] = *si;
+      g_pending_sender_pid[dsig] = sender_pid;
+    }
+    __atomic_store_n(&g_forwarded_siginfo[dsig], 0, __ATOMIC_RELEASE);
     uint32_t bit = 1u << (dsig - 1);
     // The thread may have taken __disable_threadsignal while this handler ran, so read the flag
     // again here: a signal it can no longer take stands for the process for a peer to take.
@@ -1848,14 +1872,26 @@ int guest_sigsuspend(ThreadHost* th, uint32_t dmask) {
   const uint32_t old_dmask = th ? th->guest_sigmask : read_host_sigmask_darwin();
   // Block every deliverable signal before the queue is looked at, so one that arrives right before
   // ::sigsuspend stays pending and ends the wait instead of being missed.
-  sigset_t all_deliv{}, saved_lmask{}, lmask{};
+  sigset_t all_deliv{}, saved_lmask{};
   sigemptyset(&all_deliv);
   for (int dsig : kDeliverableDarwinSigs) {
     int lsig = proc::darwin_signal_to_linux(dsig);
     if (lsig > 0) sigaddset(&all_deliv, lsig);
   }
   pthread_sigmask(SIG_BLOCK, &all_deliv, &saved_lmask);
-  lmask = saved_lmask;
+
+  if (guest_signals_off(th)) {
+    // A thread that takes no signal does not wait for its own: it holds every deliverable signal
+    // and ends the wait once -- a signal that arrives is handed onward under its own number, so it
+    // cannot unblock, receive its own signal again and spin here.
+    if (__atomic_exchange_n(&g_need_reap_children, 0, __ATOMIC_ACQ_REL)) proc::reap_auto_reaped_children();
+    pthread_sigmask(SIG_SETMASK, &all_deliv, nullptr);
+    ::sigsuspend(&all_deliv);
+    restore_host_sigmask(saved_lmask);
+    return d::EINTR_;
+  }
+
+  sigset_t lmask = saved_lmask;
   apply_darwin_mask_to_sigset(dmask, &lmask);
 
   for (;;) {
@@ -1988,11 +2024,18 @@ bool guest_sigchld_autoreap() {
 // blocked in read -- and holds it for the process until one can take it.
 void guest_disable_threadsignal_stop(ThreadHost* th) {
   if (!th) return;
-  block_guest_signals_on_host();
+  block_deliverable_signals_on_host(nullptr);
   const uint32_t held = guest_disable_threadsignal(th);
-  for (uint32_t bit = held; bit != 0; bit &= ~static_cast<uint32_t>(-bit)) {
-    const int lsig = proc::darwin_signal_to_linux(static_cast<int>(32 - __builtin_clz(bit)));
-    if (lsig > 0) kill(getpid(), lsig);
+  // One signal per bit, lowest first: every bit it held goes onward under its own number, so a
+  // mask holding two distinct signals cannot drop one.
+  for (uint32_t bit = held; bit != 0; bit &= bit - 1) {
+    const int dsig = __builtin_ctz(bit) + 1;
+    const int lsig = proc::darwin_signal_to_linux(dsig);
+    if (lsig <= 0) continue;
+    // A caught SIGCHLD standing here keeps its child's PID and status for the receiver to read.
+    if (g_pending_sender_pid[dsig] != 0 || g_pending_siginfo[dsig].si_signo != 0)
+      __atomic_store_n(&g_forwarded_siginfo[dsig], 1, __ATOMIC_RELEASE);
+    kill(getpid(), lsig);
   }
 }
 
