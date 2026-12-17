@@ -146,22 +146,36 @@ void guest_signals_reset_default(uint32_t dmask);
 void guest_signals_on_fork(ThreadHost* th);
 void guest_signals_on_exec(ThreadHost* th);
 
+// A real-time signal ikernel sends to a peer of a thread that took __disable_threadsignal, to
+// wake one waiting in sigsuspend for what the process now stands with: its handler does nothing,
+// and the bits stay in the process's queue, so no delivery is duplicated.
+inline constexpr int kWakeSignal = 62;  // a real-time signal no guest signal maps to
+
 // __disable_threadsignal (syscall 331) on the calling thread: from then on no signal is delivered
 // to it. XNU marks the thread's mask invalid (UT_NO_SIGMASK, "exited thread; invalid sigmask") and
 // skips its delivery; a signal aimed at the process goes to another thread of it instead, so what
 // was pending for this thread stands for the process here rather than being stranded on a thread
-// that takes no more signals. Kept inline here so tests/host can run it.
-inline void guest_disable_threadsignal(ThreadHost* th) {
-  if (!th) return;
+// that takes no more signals. Returns the bits it held, so the caller can wake a peer with them.
+// Kept inline here so tests/host can run it.
+inline uint32_t guest_disable_threadsignal(ThreadHost* th) {
+  if (!th) return 0;
   const uint32_t held = __atomic_exchange_n(&th->pending_sigs, 0, __ATOMIC_ACQ_REL);
   th->signals_off = 1;
   if (held) __atomic_fetch_or(&g_pending_guest_sigs, held, __ATOMIC_RELEASE);
+  return held;
 }
-// Stops Linux choosing this thread for guest signals it can no longer take, so a peer of it takes
-// them instead: a signal Linux aims at a thread that blocks them in its mask arrives at another
-// thread of the process, which is what wakes one waiting in sigsuspend.
-void guest_thread_signals_stop_on_host(ThreadHost* th);
 inline bool guest_signals_off(const ThreadHost* th) { return th != nullptr && th->signals_off != 0; }
+// Whether a peer of a thread that holds bits for the process can take one of them: it takes
+// signals and its own mask lets the signal in. A thread that took the call takes none from here
+// on, so it excludes itself.
+inline bool guest_signal_peer_takes(const ThreadHost* t, uint32_t bit) {
+  return t != nullptr && !guest_signals_off(t) && (bit & t->guest_sigmask) == 0;
+}
+// The whole transition in one operation, out of line because it needs the process's threads and
+// their host masks: it blocks Linux from choosing this thread for guest signals before the state
+// change publishes itself, hands what it held to the process, and wakes a peer that can take them,
+// so one waiting in sigsuspend does not sleep on a signal Linux has already delivered.
+void guest_disable_threadsignal_stop(ThreadHost* th);
 // Whether a guest signal that landed on a thread is that thread's to take. A thread that took
 // __disable_threadsignal takes none, so the signal stands for the process for a peer to take.
 inline bool guest_signal_takes(ThreadHost* th) { return !guest_signals_off(th); }

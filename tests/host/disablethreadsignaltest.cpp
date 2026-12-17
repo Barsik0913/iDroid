@@ -19,6 +19,7 @@ namespace {
 
 using idroid::ThreadHost;
 using idroid::guest_disable_threadsignal;
+using idroid::guest_signal_peer_takes;
 using idroid::guest_signal_takes;
 using idroid::guest_signals_off;
 using idroid::guest_thread_signals_reset;
@@ -54,7 +55,8 @@ int main() {
   // Calling it stops delivery to this thread and leaves the rest of the thread as it was.
   const uint32_t held = (1u << 14) | (1u << 15);  // SIGALRM and SIGTERM, say
   th.pending_sigs = held;
-  guest_disable_threadsignal(&th);
+  const uint32_t drained = guest_disable_threadsignal(&th);
+  check(drained == held, "the transition hands back the bits it held, for a peer to be woken with");
   check(guest_signals_off(&th), "the thread no longer takes signals");
   check(th.pending_sigs == 0, "nothing is left pending on a thread that takes no more signals");
   check(g_pending_guest_sigs == held, "what was pending for it stands for the process, not stranded on it");
@@ -73,6 +75,18 @@ int main() {
         "a disabled thread takes no signal while a peer of it still does");
   check(((peer.pending_sigs | g_pending_guest_sigs) & ~peer.guest_sigmask) != 0,
         "a peer of the disabled thread has the signal the process stands with pending for it");
+
+  // Which peers a hand-off wakes: one that takes signals and whose own mask lets the signal in.
+  // A peer that turned signals off, one that blocks the signal, the caller itself and no thread
+  // at all are not woken.
+  ThreadHost blocking = prepare();
+  blocking.guest_sigmask = 1u << 14;  // blocks SIGALRM, which the process stands with
+  ThreadHost turned_off = prepare();
+  guest_disable_threadsignal(&turned_off);
+  check(guest_signal_peer_takes(&peer, held) && !guest_signal_peer_takes(&blocking, held) &&
+        !guest_signal_peer_takes(&turned_off, held) && !guest_signal_peer_takes(&th, held) &&
+        !guest_signal_peer_takes(nullptr, held),
+        "a hand-off wakes a peer that can take the signal, and no other");
 
   // A signal that lands after the call stands for the process too, so a peer takes it.
   g_pending_guest_sigs = 0;

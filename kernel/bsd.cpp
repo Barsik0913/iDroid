@@ -2836,8 +2836,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       return Sys::ok();
     case B___disable_threadsignal:
       // The thread takes no signal from here on; the argument is not looked at, as XNU does.
-      guest_disable_threadsignal(c.th);
-      guest_thread_signals_stop_on_host(c.th);
+      guest_disable_threadsignal_stop(c.th);
       return Sys::ok();
     case B_kill: return proc::kill(c, a);
     case B___pthread_kill:
