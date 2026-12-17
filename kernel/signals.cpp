@@ -1887,7 +1887,10 @@ int guest_sigsuspend(ThreadHost* th, uint32_t dmask) {
     // cannot unblock, receive its own signal again and spin here.
     if (__atomic_exchange_n(&g_need_reap_children, 0, __ATOMIC_ACQ_REL)) proc::reap_auto_reaped_children();
     pthread_sigmask(SIG_SETMASK, &all_deliv, nullptr);
-    ::sigsuspend(&all_deliv);
+    {
+      threads::BlockingGuard bg;
+      ::sigsuspend(&all_deliv);
+    }
     restore_host_sigmask(saved_lmask);
     return d::EINTR_;
   }
