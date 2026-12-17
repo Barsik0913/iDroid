@@ -268,6 +268,15 @@ final class Kernel {
         }
         int beforeExtra = cmd.size();
         cmd.addAll(extra);
+        // The verbose guest logging of Settings' developer diagnostics, given here so that it
+        // does not have to be typed into ikernel.args over adb. Safe mode keeps the guest's own
+        // defaults, and ikernel's mask of --log is ORed, so a category named there is added to
+        // the basic set rather than replaced.
+        if (!safe) {
+            android.content.SharedPreferences logging = c.getSharedPreferences(GuestLogging.PREFS, Context.MODE_PRIVATE);
+            cmd.addAll(GuestLogging.arguments(logging.getBoolean(GuestLogging.KEY_VERBOSE, false),
+                    logging.getBoolean(GuestLogging.KEY_DETAILED, false), extra));
+        }
         boolean requestsGpu = BootStats.requestsGpu(cmd);
         if (device.ios()) Locales.reduceTransparency(c, root, cpuDisplay);
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);

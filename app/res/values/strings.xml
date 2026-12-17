@@ -371,6 +371,11 @@
     <string name="crashes_app">App · %1$s\n%2$s × %3$d</string>
     <string name="crashes_extension">Extension · %1$s\n%2$s × %3$d</string>
     <string name="exit_detail">Preview a local summary without logs or screenshots</string>
+    <string name="guest_log_title">Verbose guest logging</string>
+    <string name="guest_log_detail">What the system\'s processes say while it boots and runs</string>
+    <string name="guest_log_detailed_title">Detailed categories</string>
+    <string name="guest_log_detailed_detail">Memory, traps, calls, entries and frames: a much larger log</string>
+    <string name="guest_log_note">Applies at the next start, and Share logs sends the log afterwards. The detailed categories can fill hundreds of megabytes.</string>
     <string name="exit_empty">No failure recorded.</string>
     <string name="exit_share">Share summary</string>
     <string name="exit_clear">Delete</string>

@@ -1626,6 +1626,19 @@ public final class SettingsActivity extends Activity {
         row(g, getString(R.string.exit_title), getString(R.string.exit_detail), v -> ExitReport.preview(this));
         if (Device.current(this).ios())
             row(g, getString(R.string.crashes_title), getString(R.string.crashes_detail), v -> showCrashes());
+        android.content.SharedPreferences logging = getSharedPreferences(GuestLogging.PREFS, MODE_PRIVATE);
+        boolean logVerbose = logging.getBoolean(GuestLogging.KEY_VERBOSE, false);
+        ui.switchRow(g, getString(R.string.guest_log_title), getString(R.string.guest_log_detail),
+                logVerbose, (b, checked) -> {
+                    logging.edit().putBoolean(GuestLogging.KEY_VERBOSE, checked).apply();
+                    b.post(this::render);  // the detailed categories follow the switch above them
+                });
+        if (logVerbose)
+            ui.switchRow(g, getString(R.string.guest_log_detailed_title),
+                    getString(R.string.guest_log_detailed_detail),
+                    logging.getBoolean(GuestLogging.KEY_DETAILED, false),
+                    (b, checked) -> logging.edit().putBoolean(GuestLogging.KEY_DETAILED, checked).apply());
+        ui.footer(g, getString(R.string.guest_log_note));
     }
 
     private void chooseLanguage() {
