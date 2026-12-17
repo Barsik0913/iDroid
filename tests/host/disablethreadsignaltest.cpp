@@ -76,17 +76,39 @@ int main() {
   check(((peer.pending_sigs | g_pending_guest_sigs) & ~peer.guest_sigmask) != 0,
         "a peer of the disabled thread has the signal the process stands with pending for it");
 
-  // Which peers a hand-off wakes: one that takes signals and whose own mask lets the signal in.
-  // A peer that turned signals off, one that blocks the signal, the caller itself and no thread
-  // at all are not woken.
+  // Which peers a hand-off wakes: one that takes signals and whose mask lets the signal in.
+  // A peer that turned signals off, one that blocks every bit the process stands with, the caller
+  // itself and no thread at all are not woken.
   ThreadHost blocking = prepare();
-  blocking.guest_sigmask = 1u << 14;  // blocks SIGALRM, which the process stands with
+  blocking.guest_sigmask = held;  // blocks both bits the process stands with
   ThreadHost turned_off = prepare();
   guest_disable_threadsignal(&turned_off);
   check(guest_signal_peer_takes(&peer, held) && !guest_signal_peer_takes(&blocking, held) &&
         !guest_signal_peer_takes(&turned_off, held) && !guest_signal_peer_takes(&th, held) &&
         !guest_signal_peer_takes(nullptr, held),
         "a hand-off wakes a peer that can take the signal, and no other");
+
+  // A peer that blocks one of the bits but not the other takes the other: the process's signal goes
+  // to a thread that lets it in, so blocking part of its mask does not exclude it.
+  ThreadHost partial = prepare();
+  partial.guest_sigmask = 1u << 14;  // blocks SIGALRM, which the process stands with
+  check(guest_signal_peer_takes(&partial, held),
+        "a peer that blocks one of the bits still takes the other");
+
+  // A thread waiting in sigsuspend stands with a mask that lets some signals in, and XNU lets it
+  // take one of them even where its own mask blocks it; a wait that blocks every bit is not woken.
+  ThreadHost waiting = prepare();
+  waiting.guest_sigmask = held;
+  waiting.sigsuspend_waiting = 1;
+  waiting.sigsuspend_wait_mask = held & ~(1u << 15);
+  check(guest_signal_peer_takes(&waiting, held),
+        "a thread waiting in sigsuspend takes a bit its wait mask lets in");
+  ThreadHost fully = prepare();
+  fully.guest_sigmask = held;
+  fully.sigsuspend_waiting = 1;
+  fully.sigsuspend_wait_mask = held;
+  check(!guest_signal_peer_takes(&fully, held),
+        "a wait that blocks every bit the process stands with is not woken");
 
   // A signal that lands after the call stands for the process too, so a peer takes it.
   g_pending_guest_sigs = 0;
@@ -111,6 +133,15 @@ int main() {
   check(reused.pending_sigs == 0, "nothing is left pending for the thread that takes the block");
   check(reused.guest_sigmask == 0x4 && reused.suspend_count == 1,
         "the reset leaves the mask and the suspend count it came with alone");
+
+  // The reset clears the sigsuspend wait state too, so a block used before by a thread standing in
+  // a wait cannot make its next thread look like a waiter.
+  ThreadHost was_waiting = prepare();
+  was_waiting.sigsuspend_waiting = 1;
+  was_waiting.sigsuspend_wait_mask = 1u << 3;
+  guest_thread_signals_reset(&was_waiting);
+  check(!was_waiting.sigsuspend_waiting && was_waiting.sigsuspend_wait_mask == 0,
+        "the reset clears the sigsuspend wait state");
 
   // The block still fits the room a thread's alternate stack has.
   check(sizeof(ThreadHost) <= ThreadHost::kAltStackOffset,

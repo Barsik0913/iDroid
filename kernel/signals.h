@@ -63,6 +63,11 @@ struct ThreadHost {
   // fast_q, and thread_get_state reads both for flavor 17 (ARM_NEON_STATE64).
   uint32_t fast_fpsr;
   uint32_t fast_fpcr;
+  // The mask a thread waits with in sigsuspend, and whether it stands in that wait now. XNU's
+  // get_signalthread lets a thread that waits for a signal take it even where its own mask blocks
+  // it, so a hand-off has to look at this mask and not only at the thread's own.
+  uint32_t sigsuspend_wait_mask;
+  uint8_t sigsuspend_waiting;
 };
 static_assert(__builtin_offsetof(ThreadHost, host_x18) == 8);
 static_assert(__builtin_offsetof(ThreadHost, host_tpidr) == 48);
@@ -146,9 +151,10 @@ void guest_signals_reset_default(uint32_t dmask);
 void guest_signals_on_fork(ThreadHost* th);
 void guest_signals_on_exec(ThreadHost* th);
 
-// A real-time signal ikernel sends to a peer of a thread that took __disable_threadsignal, to
-// wake one waiting in sigsuspend for what the process now stands with: its handler does nothing,
-// and the bits stay in the process's queue, so no delivery is duplicated.
+// A real-time signal ikernel sends to one peer of a thread that took __disable_threadsignal, to
+// wake it for what the process now stands with: its handler does nothing, and the bits stay in the
+// process's queue, so no delivery is duplicated. It is installed without SA_RESTART so it ends a
+// blocking host syscall instead of being restarted behind it.
 inline constexpr int kWakeSignal = 62;  // a real-time signal no guest signal maps to
 
 // __disable_threadsignal (syscall 331) on the calling thread: from then on no signal is delivered
@@ -166,15 +172,21 @@ inline uint32_t guest_disable_threadsignal(ThreadHost* th) {
 }
 inline bool guest_signals_off(const ThreadHost* th) { return th != nullptr && th->signals_off != 0; }
 // Whether a peer of a thread that holds bits for the process can take one of them: it takes
-// signals and its own mask lets the signal in. A thread that took the call takes none from here
-// on, so it excludes itself.
-inline bool guest_signal_peer_takes(const ThreadHost* t, uint32_t bit) {
-  return t != nullptr && !guest_signals_off(t) && (bit & t->guest_sigmask) == 0;
+// signals, and the mask it stands with lets the signal in -- its own blocked mask, or the mask it
+// waits with in sigsuspend, where XNU's get_signalthread lets a waiting thread take a signal its
+// own mask blocks. A thread that took the call takes none from here on, so it excludes itself.
+inline bool guest_signal_peer_takes(const ThreadHost* t, uint32_t bits) {
+  if (t == nullptr || guest_signals_off(t) || bits == 0) return false;
+  const uint32_t mask = t->sigsuspend_waiting
+                            ? __atomic_load_n(&t->sigsuspend_wait_mask, __ATOMIC_ACQUIRE)
+                            : t->guest_sigmask;
+  return (bits & ~mask) != 0;
 }
 // The whole transition in one operation, out of line because it needs the process's threads and
 // their host masks: it blocks Linux from choosing this thread for guest signals before the state
-// change publishes itself, hands what it held to the process, and wakes a peer that can take them,
-// so one waiting in sigsuspend does not sleep on a signal Linux has already delivered.
+// change publishes itself, hands what it held to the process, and wakes one peer per bit that can
+// take it -- holding the threads' blocks while it reads them -- so one waiting in sigsuspend does
+// not sleep on a signal Linux has already delivered.
 void guest_disable_threadsignal_stop(ThreadHost* th);
 // Whether a guest signal that landed on a thread is that thread's to take. A thread that took
 // __disable_threadsignal takes none, so the signal stands for the process for a peer to take.
@@ -189,6 +201,8 @@ inline void guest_thread_signals_reset(ThreadHost* th) {
   th->has_sigsuspend_restore = 0;
   th->on_altstack = 0;
   th->signals_off = 0;
+  th->sigsuspend_waiting = 0;
+  th->sigsuspend_wait_mask = 0;
 }
 
 // pthread_create for every thread of the kernel's: it starts with kDumpSignal blocked (a
