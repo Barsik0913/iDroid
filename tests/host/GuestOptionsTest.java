@@ -53,7 +53,8 @@ public final class GuestOptionsTest {
             String line = lines[i];
             check(line.indexOf(' ') < 0, "one argument per line: " + line);
             if (!line.startsWith("-")) {
-                check(i > 0 && lines[i - 1].startsWith("-"), "a value follows its flag: " + line);
+                check(i > 0 && GuestOptions.takesValue(lines[i - 1]),
+                        "a value follows the option that takes it: " + line);
                 continue;
             }
             if (GuestOptions.takesValue(line))
