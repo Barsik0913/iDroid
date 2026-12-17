@@ -465,10 +465,7 @@ __attribute__((noinline)) void deliver_pending_guest_signal(ThreadHost* th, ucon
     proc::reap_auto_reaped_children();
   }
   if (!th) return;
-  if (th->signals_off) {  // __disable_threadsignal: nothing is delivered to this thread
-    __atomic_store_n(&th->pending_sigs, 0, __ATOMIC_RELEASE);
-    return;
-  }
+  if (guest_signals_off(th)) return;  // __disable_threadsignal: nothing is delivered to this thread
   const bool from_sigsuspend = th->has_sigsuspend_restore != 0;
   const uint32_t check_mask = from_sigsuspend ? th->sigsuspend_temp_mask : th->guest_sigmask;
   const uint32_t restore_mask = from_sigsuspend ? th->sigsuspend_restore_mask : th->guest_sigmask;
@@ -946,12 +943,7 @@ ThreadHost* thread_prepare() {
   th->stopped = 0;
   th->stopped_uc = nullptr;
   th->call_state = 0;
-  th->pending_sigs = 0;
-  th->sigsuspend_restore_mask = 0;
-  th->sigsuspend_temp_mask = 0;
-  th->has_sigsuspend_restore = 0;
-  th->on_altstack = 0;
-  th->signals_off = 0;
+  guest_thread_signals_reset(th);
   th->altstack_sp = 0;
   th->altstack_size = 0;
   th->altstack_flags = kDarwinSsDisable;
@@ -1501,9 +1493,10 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
     }
     ThreadHost* th = current_thread();
     if (!th) th = g_tls_th;
-    // A thread that took __disable_threadsignal takes no signal, so it is not queued for either.
-    if (th && th->signals_off) return;
-    if (vm::in_guest(pc) && th && g_sigact_lock.exchange(1, std::memory_order_acquire) == 0) {
+    // A thread that took __disable_threadsignal takes no signal: it runs no frame here, and the
+    // signal stands for the process instead of for this thread, so a peer of it can take it.
+    const bool takes = guest_signal_takes(th);
+    if (vm::in_guest(pc) && th && takes && g_sigact_lock.exchange(1, std::memory_order_acquire) == 0) {
       GuestSigAction act = g_guest_actions[dsig];
       if (act.handler > 1 && (act.flags & kDarwinSaResethand)) {
         g_guest_actions[dsig] = {};
@@ -1527,7 +1520,7 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
     if (si) g_pending_siginfo[dsig] = *si;
     g_pending_sender_pid[dsig] = sender_pid;
     uint32_t bit = 1u << (dsig - 1);
-    if (th) __atomic_fetch_or(&th->pending_sigs, bit, __ATOMIC_RELEASE);
+    if (takes && th) __atomic_fetch_or(&th->pending_sigs, bit, __ATOMIC_RELEASE);
     else __atomic_fetch_or(&g_pending_guest_sigs, bit, __ATOMIC_RELEASE);
     return;
   }
@@ -2001,6 +1994,8 @@ void guest_signals_on_fork(ThreadHost* th) {
     th->pending_sigs = 0;
     th->has_sigsuspend_restore = 0;
     th->can_restart = 0;
+    // The child's first thread takes signals, whatever the caller had asked for its own.
+    th->signals_off = 0;
     th->thread_port_key = 0;
   }
 }
@@ -2030,6 +2025,8 @@ void guest_signals_on_exec(ThreadHost* th) {
     th->pending_sigs = 0;
     th->has_sigsuspend_restore = 0;
     th->can_restart = 0;
+    // The new image's first thread takes signals, whatever the old one had asked for.
+    th->signals_off = 0;
     th->on_altstack = 0;
     th->altstack_sp = 0;
     th->altstack_size = 0;

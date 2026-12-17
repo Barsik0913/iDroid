@@ -142,16 +142,29 @@ void guest_signals_reset_default(uint32_t dmask);
 void guest_signals_on_fork(ThreadHost* th);
 void guest_signals_on_exec(ThreadHost* th);
 
-// __disable_threadsignal (syscall 331) on the calling thread: no signal is delivered to it from
-// then on, and whatever was pending for it is dropped. XNU marks the thread's mask invalid
-// (UT_NO_SIGMASK, "exited thread; invalid sigmask") and skips its delivery, so a signal aimed at
-// such a thread is refused rather than queued. Kept inline here so tests/host can run it.
+// __disable_threadsignal (syscall 331) on the calling thread: from then on no signal is delivered
+// to it. XNU marks the thread's mask invalid (UT_NO_SIGMASK, "exited thread; invalid sigmask") and
+// skips its delivery, leaving what was pending for it where it is; a signal aimed at the process
+// goes to another thread of it instead. Kept inline here so tests/host can run it.
 inline void guest_disable_threadsignal(ThreadHost* th) {
   if (!th) return;
   th->signals_off = 1;
-  __atomic_store_n(&th->pending_sigs, 0, __ATOMIC_RELEASE);
 }
 inline bool guest_signals_off(const ThreadHost* th) { return th != nullptr && th->signals_off != 0; }
+// Whether a guest signal that landed on a thread is that thread's to take. A thread that took
+// __disable_threadsignal takes none, so the signal stands for the process for a peer to take.
+inline bool guest_signal_takes(ThreadHost* th) { return !guest_signals_off(th); }
+// The signal state a block starts a thread with: nothing pending for it, no saved sigsuspend
+// halves, no signal frame on an alternate stack, and it takes signals. thread_prepare runs this on
+// the block it hands out, so a block used before by a thread that took the call starts clear.
+inline void guest_thread_signals_reset(ThreadHost* th) {
+  th->pending_sigs = 0;
+  th->sigsuspend_restore_mask = 0;
+  th->sigsuspend_temp_mask = 0;
+  th->has_sigsuspend_restore = 0;
+  th->on_altstack = 0;
+  th->signals_off = 0;
+}
 
 // pthread_create for every thread of the kernel's: it starts with kDumpSignal blocked (a
 // thread that will run guest code takes it in thread_prepare).
