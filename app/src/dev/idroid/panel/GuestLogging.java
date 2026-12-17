@@ -23,9 +23,10 @@ final class GuestLogging {
 
     /**
      * What Settings adds to the command, empty when the logging is off or when ikernel.args
-     * already names --log, so that the person's own choice stands. ikernel ORs the mask of
-     * every --log it is given, so a category named in ikernel.args is added to the basic set
-     * here rather than replaced.
+     * already names --log: ikernel ORs the mask of every --log it is given, so adding beside
+     * the person's file would widen their narrower choice rather than honour it. The joined
+     * --log= spelling is a guard too, though kernel/main.cpp reads the separate "--log
+     * CATEGORY" form only and ignores it, so standing aside keeps the file authoritative.
      */
     static java.util.List<String> arguments(boolean verbose, boolean detailed,
                                             java.util.List<String> extra) {

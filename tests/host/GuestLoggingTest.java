@@ -33,7 +33,9 @@ public final class GuestLoggingTest {
         check("load,missing,path,vm,trap,enter,caller,frames".equals(all.get(1)),
                 "all categories: " + all.get(1));
 
-        // 4. ikernel.args naming --log stands on its own: neither form is duplicated.
+        // 4. ikernel.args naming --log stands on its own: neither spelling is added beside it.
+        //    kernel/main.cpp reads the separate "--log CATEGORY" form only, so the "--log="
+        //    check says the app stays out of it, not that such a boot logs anything.
         check(GuestLogging.arguments(true, false, list("--log", "missing")).isEmpty(),
                 "a separate --log in ikernel.args wins");
         check(GuestLogging.arguments(true, true, list("--log=trap,vm")).isEmpty(),
