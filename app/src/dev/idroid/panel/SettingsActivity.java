@@ -1689,7 +1689,7 @@ public final class SettingsActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(content);
 
-        AlertDialog dialog = Dialogs.builder(this)
+        Dialogs.Modal dialog = Dialogs.builder(this)
                 .setTitle(R.string.guest_options_title)
                 .setView(scroll)
                 .setNegativeButton(android.R.string.cancel, null)
@@ -1697,11 +1697,11 @@ public final class SettingsActivity extends Activity {
                 .setPositiveButton(R.string.guest_options_save, null)
                 .create();
         dialog.setOnShowListener(d -> {
-            dialog.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+            dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).setOnClickListener(v -> {
                 edit.setText("");
                 edit.setError(null);
             });
-            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener(v -> {
                 try {
                     GuestOptions.save(file, edit.getText().toString());
                 } catch (IOException | RuntimeException e) {
