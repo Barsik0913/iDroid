@@ -1631,9 +1631,14 @@ public final class SettingsActivity extends Activity {
         ui.footer(g, getString(R.string.guest_options_note));
     }
 
-    /** How many options the file holds (files/ikernel.args), which the guest's home names. */
+    /**
+     * How many options the file holds (files/ikernel.args), which the guest's home names. A value
+     * on its own line is not an option, so the lines starting with a dash are the ones counted.
+     */
     private String guestOptionsDetail() {
-        int options = Kernel.lines(new java.io.File(Kernel.home(this), "ikernel.args")).size();
+        int options = 0;
+        for (String line : Kernel.lines(new java.io.File(Kernel.home(this), "ikernel.args")))
+            if (line.startsWith("-")) options++;
         return options == 0 ? getString(R.string.guest_options_none)
                             : getString(R.string.guest_options_arguments, options);
     }
@@ -1667,13 +1672,12 @@ public final class SettingsActivity extends Activity {
         content.addView(edit, lp);
         label(content, getString(R.string.guest_options_preview_label), 12, GREY);
         TextView preview = ui.code(content, "");
+        guestOptionsPreview(preview, edit.getText().toString());  // what is already saved, on reopening
         edit.addTextChangedListener(new android.text.TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
             public void onTextChanged(CharSequence s, int start, int before, int count) { }
             public void afterTextChanged(android.text.Editable s) {
-                java.util.List<String> arguments = GuestOptions.arguments(s.toString());
-                preview.setText(arguments.isEmpty() ? getString(R.string.guest_options_preview_empty)
-                                                  : GuestOptions.text(arguments));
+                guestOptionsPreview(preview, s.toString());
             }
         });
         ui.paragraph(content, getString(R.string.guest_options_example));
@@ -1709,6 +1713,13 @@ public final class SettingsActivity extends Activity {
             });
         });
         dialog.show();
+    }
+
+    /** The arguments the field's text holds, shown under it while it is typed. */
+    private void guestOptionsPreview(TextView preview, String text) {
+        java.util.List<String> options = GuestOptions.arguments(text);
+        preview.setText(options.isEmpty() ? getString(R.string.guest_options_preview_empty)
+                                          : GuestOptions.text(options));
     }
 
     private void chooseLanguage() {

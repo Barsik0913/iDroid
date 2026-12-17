@@ -37,9 +37,19 @@ public final class GuestOptionsTest {
         checkText(null, "", "no arguments");
 
         // Every line of the reference is one argument as kernel/main.cpp's option loop reads it,
-        // so copying a line cannot give ikernel an argument it rejects through usage().
-        for (String line : GuestOptions.OPTIONS.split("\n"))
+        // so copying a line cannot give ikernel an argument it rejects through usage(): a flag and
+        // its value on separate lines, and a value always following the flag that takes it.
+        String[] lines = GuestOptions.OPTIONS.split("\n");
+        boolean afterFlag = false;
+        for (String line : lines) {
             check(line.indexOf(' ') < 0, "one argument per line: " + line);
+            if (line.startsWith("-")) {
+                afterFlag = true;
+            } else {
+                check(afterFlag, "a value follows its flag: " + line);
+                afterFlag = false;
+            }
+        }
 
         File dir = Files.createTempDirectory("ikernel-args").toFile();
         File file = new File(dir, "ikernel.args");
