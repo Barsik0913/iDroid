@@ -1631,17 +1631,18 @@ public final class SettingsActivity extends Activity {
         ui.footer(g, getString(R.string.guest_options_note));
     }
 
-    /** How many arguments ikernel is told at the next start (files/ikernel.args). */
+    /** How many options the file holds (files/ikernel.args), which the guest's home names. */
     private String guestOptionsDetail() {
-        int arguments = Kernel.lines(new java.io.File(Kernel.home(this), "ikernel.args")).size();
-        return arguments == 0 ? getString(R.string.guest_options_none)
-                              : getString(R.string.guest_options_arguments, arguments);
+        int options = Kernel.lines(new java.io.File(Kernel.home(this), "ikernel.args")).size();
+        return options == 0 ? getString(R.string.guest_options_none)
+                            : getString(R.string.guest_options_arguments, options);
     }
 
     /**
-     * Types ikernel's arguments (files/ikernel.args), one per line as Kernel.lines reads them,
-     * with what the boot will be told under the field while it is typed. Safe mode reads none
-     * of it, so a mistyped option cannot lock the system out.
+     * Types the guest's arguments (files/ikernel.args), one per line as Kernel.lines reads them,
+     * showing what the file holds while it is typed rather than what the guest receives: the app
+     * adds its own options, drops the ones meant for another device (BootStats.java:57-70) and
+     * gives none at all in safe mode. A mistyped option can then only be cleared again.
      */
     private void editGuestOptions() {
         java.io.File file = new java.io.File(Kernel.home(this), "ikernel.args");
@@ -1664,6 +1665,7 @@ public final class SettingsActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(12);
         content.addView(edit, lp);
+        label(content, getString(R.string.guest_options_preview_label), 12, GREY);
         TextView preview = ui.code(content, "");
         edit.addTextChangedListener(new android.text.TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
@@ -1675,6 +1677,7 @@ public final class SettingsActivity extends Activity {
             }
         });
         ui.paragraph(content, getString(R.string.guest_options_example));
+        ui.paragraph(content, getString(R.string.guest_options_flags));
         ui.code(content, GuestOptions.OPTIONS);
         ui.paragraph(content, getString(R.string.guest_options_warning));
         ScrollView scroll = new ScrollView(this);

@@ -43,38 +43,41 @@ final class GuestOptions {
     }
 
     /**
-     * Writes the file, one argument per line, replaced whole so a boot cannot read half of it.
-     * Nothing left removes it: the file is absent normally, and safe mode reads none of it.
-     */
-    /**
-     * What ikernel accepts, one flag per line as it is typed: taken from kernel/main.cpp's
-     * usage() and its option loop so the reference beside the field cannot drift from what the
-     * binary parses. The boot's own --root is given by the app, so it is not typed here.
+     * The options a diagnostic needs, one argument per line, each a whole argument as
+     * kernel/main.cpp's option loop reads it: a flag and its value on separate lines, so copying
+     * a line cannot give ikernel an argument it rejects through usage(). The flags describing
+     * the display, the panel and the rendering links belong to the app itself and are not typed
+     * here (Kernel.java:138-236, Gpu.java:236-244); what these do is worded in the strings
+     * beside the field.
      */
     static final String OPTIONS =
-            "--log trap,missing,load,vm,path,enter,caller,frames\n"
-          + "-e KEY=VALUE            one more variable of the guest's environment\n"
-          + "--guest-env KEY=VALUE   a variable for the guest only (at most 16 of these)\n"
-          + "--system-env KEY=VALUE  a variable for the whole system\n"
-          + "--only PROGRAM          log and trace one guest program\n"
-          + "--pid N                 the guest's first process (launchd unless named)\n"
-          + "--probe-after N         arm the trap watch at the guest's Nth trap\n"
-          + "--probe ADDR[:HITS[:REG[:OFF]]]  watch an address\n"
-          + "--poke ADDR=VALUE       write an address\n"
-          + "--scratch DIR           a separate arena beside a booted system\n"
-          + "--sileo                 load the jailbreak's own daemons\n"
-          + "--tweaks                the daemons tweaks names (needs --sileo too)\n"
-          + "--no-qos-nice           leave threads at their own priority\n"
-          + "--pacga-trap            do not answer with the compatibility stubs\n"
-          + "--avc-decoder --hevc-decoder  use the host's video decoder\n"
-          + "--gpu SOCKET | --gpu-record FILE   the rendering host\n"
-          + "--gpu-only PROGRAM | --gpu-not PROGRAM   which programs it renders\n"
-          + "--panel WxH[@PPI]       the panel window   --phone-display WxH@SCALE the phone's\n"
-          + "--refresh HZ            the panel's rate (10..240)   --touch-rotate DEG (0/90/180/270)\n"
-          + "--serial SERIAL         the device's serial the guest reports\n"
-          + "--panel-socket PATH --audio-socket PATH --battery-socket PATH\n"
-          + "--torch-socket PATH --wifi-socket PATH --panel-port N   links to the host\n";
+            "--log\n"
+          + "trap,missing,load,vm,path,enter,caller,frames\n"
+          + "-e\n"
+          + "KEY=VALUE\n"
+          + "--guest-env\n"
+          + "KEY=VALUE\n"
+          + "--only\n"
+          + "PROGRAM\n"
+          + "--pid\n"
+          + "N\n"
+          + "--probe-after\n"
+          + "N\n"
+          + "--probe\n"
+          + "ADDR[:HITS[:REG[:OFF]]]\n"
+          + "--poke\n"
+          + "ADDR=VALUE\n"
+          + "--scratch\n"
+          + "DIR\n"
+          + "--no-qos-nice\n"
+          + "--pacga-trap\n"
+          + "--avc-decoder\n"
+          + "--hevc-decoder\n";
 
+    /**
+     * Writes the file, one argument per line, replaced whole so a boot cannot read half of it.
+     * Nothing left removes it: the file is absent normally, and safe mode on iPhone reads none.
+     */
     static void save(File file, String text) throws IOException {
         List<String> args = arguments(text);
         if (args.isEmpty()) {
@@ -91,8 +94,14 @@ final class GuestOptions {
         }
         try {
             Files.write(fresh.toPath(), body.toString().getBytes(StandardCharsets.UTF_8));
-            // Replacing rather than writing in place, so a boot reads the whole file or none of it.
-            Files.move(fresh.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            // Replacing rather than writing in place, so a boot reads the whole file or none of
+            // it: an atomic rename as InstallJobs.java:142 does, and a replacing move where a
+            // platform refuses to rename over a file that is already there.
+            try {
+                Files.move(fresh.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE);
+            } catch (IOException atomic) {
+                Files.move(fresh.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            }
         } catch (IOException e) {
             fresh.delete();
             throw new IOException("cannot write " + file.getName());

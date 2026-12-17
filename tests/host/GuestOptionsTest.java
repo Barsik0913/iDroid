@@ -36,6 +36,11 @@ public final class GuestOptionsTest {
         checkText(GuestOptions.arguments(""), "", "nothing typed");
         checkText(null, "", "no arguments");
 
+        // Every line of the reference is one argument as kernel/main.cpp's option loop reads it,
+        // so copying a line cannot give ikernel an argument it rejects through usage().
+        for (String line : GuestOptions.OPTIONS.split("\n"))
+            check(line.indexOf(' ') < 0, "one argument per line: " + line);
+
         File dir = Files.createTempDirectory("ikernel-args").toFile();
         File file = new File(dir, "ikernel.args");
         try {
