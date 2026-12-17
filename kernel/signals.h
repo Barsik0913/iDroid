@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <pthread.h>
 #include <signal.h>
@@ -14,7 +15,14 @@ extern "C" uint32_t g_pending_guest_sigs;
 // siginfo and sender stay here once for the thread that receives it to read.
 extern siginfo_t g_pending_siginfo[32];
 extern int32_t g_pending_sender_pid[32];
-extern uint8_t g_forwarded_siginfo[32];
+// What a signal handed onward carries, taken once by the thread it arrives on. The sender check
+// (SI_USER from getpid()) keeps a signal a child really sent from taking this slot.
+struct ForwardedSig {
+  siginfo_t info{};
+  int32_t sender_pid = 0;
+  std::atomic<bool> valid{false};
+};
+extern ForwardedSig g_forwarded[32];
 
 namespace idroid {
 

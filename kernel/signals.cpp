@@ -52,10 +52,10 @@ extern "C" __attribute__((visibility("hidden"))) std::atomic<bool> g_sigchld_aut
 static_assert(sizeof(std::atomic<bool>) == 1 && std::atomic<bool>::is_always_lock_free);
 // What a signal carried when it was handed onward from a thread that takes no more signals: it
 // arrives elsewhere as a self-sent SI_USER, so that arrival keeps the siginfo and sender already
-// standing here instead of overwriting them, and consumes them once (kernel/signals.h).
+// standing here instead of overwriting them (kernel/signals.h).
 siginfo_t g_pending_siginfo[32];
 int32_t g_pending_sender_pid[32];
-uint8_t g_forwarded_siginfo[32];
+ForwardedSig g_forwarded[32];
 
 namespace idroid {
 namespace d = darwin;
@@ -1514,9 +1514,9 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
     if (guest_signals_off(th)) {
       // What the signal carried stands here once: the re-sent signal arrives on another thread as
       // a self-sent SI_USER, so that thread reads this siginfo and sender instead of its own.
-      if (si) g_pending_siginfo[dsig] = *si;
-      g_pending_sender_pid[dsig] = sender_pid;
-      __atomic_store_n(&g_forwarded_siginfo[dsig], 1, __ATOMIC_RELEASE);
+      g_forwarded[dsig].info = si ? *si : siginfo_t{};
+      g_forwarded[dsig].sender_pid = sender_pid;
+      g_forwarded[dsig].valid.store(true, std::memory_order_release);
       // Block it here before the re-send, so an SA_NODEFER handler cannot receive it again.
       sigset_t one{};
       sigemptyset(&one);
@@ -1525,6 +1525,15 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
       sigaddset(&uc->uc_sigmask, sig);
       kill(getpid(), sig);
       return;
+    }
+    // A signal handed onward arrives here as a self-sent SI_USER: it keeps what the handoff left
+    // standing, and takes it once. A signal a child really sent is left alone by this check.
+    const siginfo_t* eff_si = si;
+    int32_t eff_sender = sender_pid;
+    if (si && si->si_code == SI_USER && si->si_pid == getpid() &&
+        g_forwarded[dsig].valid.exchange(false, std::memory_order_acquire)) {
+      eff_si = &g_forwarded[dsig].info;
+      eff_sender = g_forwarded[dsig].sender_pid;
     }
     if (vm::in_guest(pc) && th && g_sigact_lock.exchange(1, std::memory_order_acquire) == 0) {
       GuestSigAction act = g_guest_actions[dsig];
@@ -1539,7 +1548,8 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
       g_sigact_lock.store(0, std::memory_order_release);
       if (act.handler > 1 && act.tramp) {
         uint32_t saved_mask = th->guest_sigmask;
-        if (deliver_guest_signal_frame(th, uc, dsig, act, si, sender_pid, saved_mask, true)) return;
+        if (deliver_guest_signal_frame(th, uc, dsig, act, eff_si, eff_sender, saved_mask, true))
+          return;
       }
       return;
     }
@@ -1547,13 +1557,8 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
         !g_sigchld_caught.load(std::memory_order_acquire)) {
       return;
     }
-    // A signal handed onward from a thread that takes no more signals already carries what it
-    // carried; this arrival is a self-sent SI_USER, so it keeps that and consumes it once.
-    if (!__atomic_load_n(&g_forwarded_siginfo[dsig], __ATOMIC_ACQUIRE)) {
-      if (si) g_pending_siginfo[dsig] = *si;
-      g_pending_sender_pid[dsig] = sender_pid;
-    }
-    __atomic_store_n(&g_forwarded_siginfo[dsig], 0, __ATOMIC_RELEASE);
+    if (eff_si) g_pending_siginfo[dsig] = *eff_si;
+    g_pending_sender_pid[dsig] = eff_sender;
     uint32_t bit = 1u << (dsig - 1);
     // The thread may have taken __disable_threadsignal while this handler ran, so read the flag
     // again here: a signal it can no longer take stands for the process for a peer to take.
@@ -1882,17 +1887,18 @@ int guest_sigsuspend(ThreadHost* th, uint32_t dmask) {
   pthread_sigmask(SIG_BLOCK, &all_deliv, &saved_lmask);
 
   if (guest_signals_off(th)) {
-    // A thread that takes no signal does not wait for its own: it holds every deliverable signal
-    // and ends the wait once -- a signal that arrives is handed onward under its own number, so it
-    // cannot unblock, receive its own signal again and spin here.
-    if (__atomic_exchange_n(&g_need_reap_children, 0, __ATOMIC_ACQ_REL)) proc::reap_auto_reaped_children();
+    // A thread that takes no signal holds every deliverable signal while it waits, as XNU marks
+    // such a mask invalid and never picks the thread for one: nothing a guest can catch unblocks
+    // this wait, and a signal that arrives is handed onward instead. Only a suspend reaches it.
     pthread_sigmask(SIG_SETMASK, &all_deliv, nullptr);
-    {
-      threads::BlockingGuard bg;
-      ::sigsuspend(&all_deliv);
+    for (;;) {
+      if (__atomic_exchange_n(&g_need_reap_children, 0, __ATOMIC_ACQ_REL))
+        proc::reap_auto_reaped_children();
+      {
+        threads::BlockingGuard bg;
+        ::sigsuspend(&all_deliv);
+      }
     }
-    restore_host_sigmask(saved_lmask);
-    return d::EINTR_;
   }
 
   sigset_t lmask = saved_lmask;
@@ -2039,9 +2045,12 @@ void guest_disable_threadsignal_stop(ThreadHost* th) {
     const int dsig = __builtin_ctz(bit) + 1;
     const int lsig = proc::darwin_signal_to_linux(dsig);
     if (lsig <= 0) continue;
-    // A caught SIGCHLD standing here keeps its child's PID and status for the receiver to read.
-    if (g_pending_sender_pid[dsig] != 0 || g_pending_siginfo[dsig].si_signo != 0)
-      __atomic_store_n(&g_forwarded_siginfo[dsig], 1, __ATOMIC_RELEASE);
+    // What the signal carried stands here for the receiver to read: a caught SIGCHLD keeps its
+    // child's PID and status, and the re-send arrives as a self-sent SI_USER (SI_USER + getpid()),
+    // so a signal a child really sent cannot take this slot.
+    g_forwarded[dsig].info = g_pending_siginfo[dsig];
+    g_forwarded[dsig].sender_pid = g_pending_sender_pid[dsig];
+    g_forwarded[dsig].valid.store(true, std::memory_order_release);
     kill(getpid(), lsig);
   }
 }
@@ -2071,6 +2080,7 @@ void guest_signals_on_fork(ThreadHost* th) {
   __atomic_store_n(&g_pending_guest_sigs, 0, __ATOMIC_RELAXED);
   __atomic_store_n(&g_need_reap_children, 0, __ATOMIC_RELAXED);
   memset(g_pending_sender_pid, 0, sizeof g_pending_sender_pid);
+  for (int dsig = 1; dsig <= 31; ++dsig) g_forwarded[dsig].valid.store(false, std::memory_order_release);
   if (th) {
     th->pending_sigs = 0;
     th->has_sigsuspend_restore = 0;
@@ -2105,6 +2115,7 @@ void guest_signals_on_exec(ThreadHost* th) {
   __atomic_store_n(&g_pending_guest_sigs, 0, __ATOMIC_RELAXED);
   __atomic_store_n(&g_need_reap_children, 0, __ATOMIC_RELAXED);
   memset(g_pending_sender_pid, 0, sizeof g_pending_sender_pid);
+  for (int dsig = 1; dsig <= 31; ++dsig) g_forwarded[dsig].valid.store(false, std::memory_order_release);
   if (th) {
     th->pending_sigs = 0;
     th->has_sigsuspend_restore = 0;

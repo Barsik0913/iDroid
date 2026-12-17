@@ -473,12 +473,13 @@ void park_until_request(Worker* w) {
   // A parked worker takes no guest signal: while it is parked it holds every deliverable signal, so
   // Linux cannot choose it for a signal handed onward from a thread that takes none -- one that
   // landed here would be stranded until a work request arrives while a peer waits in sigsuspend.
-  ThreadHost* th = current_thread();
-  sigset_t saved{};
-  if (th) block_deliverable_signals_on_host(&saved);
+  // This runs unconditionally: a worker this early has no ThreadHost yet, and asking current_thread()
+  // for one on an ordinary pthread stack rounds sp down into a guard page.
+  sigset_t saved_mask{};
+  block_deliverable_signals_on_host(&saved_mask);
   while (!w->wake.load(std::memory_order_acquire))
     futex(&w->wake, FUTEX_WAIT_PRIVATE, 0);
-  if (th) restore_host_sigmask(saved);
+  pthread_sigmask(SIG_SETMASK, &saved_mask, nullptr);
   t_constrained_worker = w->constrained;
 }
 
