@@ -59,17 +59,6 @@ namespace {
 thread_local ThreadHost* g_tls_th = nullptr;
 }  // namespace
 
-// Darwin POSIX signals that ikernel safely maps to Linux signals for guest delivery/masking.
-// Fault signals (SIGILL/SIGTRAP/SIGFPE/SIGBUS/SIGSEGV/SIGSYS), uncatchable signals
-// (SIGKILL/SIGSTOP), and ikernel internal signals (kDumpSignal/kSuspendSignal) are excluded.
-static constexpr int kDeliverableDarwinSigs[] = {
-    1 /*SIGHUP*/,  2 /*SIGINT*/,   3 /*SIGQUIT*/,  6 /*SIGABRT*/,  13 /*SIGPIPE*/,
-    14 /*SIGALRM*/, 15 /*SIGTERM*/, 16 /*SIGURG*/,  18 /*SIGTSTP*/, 19 /*SIGCONT*/,
-    20 /*SIGCHLD*/, 21 /*SIGTTIN*/, 22 /*SIGTTOU*/, 23 /*SIGIO*/,   24 /*SIGXCPU*/,
-    25 /*SIGXFSZ*/, 26 /*SIGVTALRM*/, 27 /*SIGPROF*/, 28 /*SIGWINCH*/, 30 /*SIGUSR1*/,
-    31 /*SIGUSR2*/,
-};
-
 static bool is_deliverable_darwin_sig(int dsig) {
   for (int s : kDeliverableDarwinSigs)
     if (s == dsig) return true;
@@ -338,8 +327,7 @@ fpsimd_context* find_fpsimd(mcontext_t& m) {
 
 // A thread that took __disable_threadsignal takes no guest signal, so its host thread blocks
 // every guest signal it can no longer take: Linux then stops choosing it for a signal aimed at
-// the process and gives it to a peer instead, which is also what wakes a peer waiting in
-// sigsuspend (a signal Linux aims at a thread arrives only where the mask lets it in).
+// the process and gives it to another thread of the process instead.
 // __disable_threadsignal runs this before its state change publishes itself, so a signal that
 // arrives while the change runs cannot find the thread still taking signals and stand on it.
 static void block_guest_signals_on_host() {
@@ -350,14 +338,6 @@ static void block_guest_signals_on_host() {
     if (lsig > 0) sigaddset(&all, lsig);
   }
   pthread_sigmask(SIG_BLOCK, &all, nullptr);
-}
-
-// Every signal a guest can catch and ikernel maps: the Darwin mask a thread that took
-// __disable_threadsignal blocks on the host, whatever its own mask asks for.
-static uint32_t all_deliverable_darwin_mask() {
-  uint32_t m = 0;
-  for (int dsig : kDeliverableDarwinSigs) m |= 1u << (dsig - 1);
-  return m;
 }
 
 void sync_host_sigmask(uint32_t dmask, ThreadHost* th) {
@@ -1497,7 +1477,6 @@ bool try_heal_zero_x18_tsd_fault(ucontext_t* uc, uint64_t faddr, uint64_t tsd) {
 extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
   auto* uc = static_cast<ucontext_t*>(ctx);
   uint64_t pc = uc->uc_mcontext.pc;
-  if (sig == kWakeSignal) return;  // a peer woken for bits the process stands with: nothing to do
   if (sig == kDumpSignal) {
     dump_guest_threads(si, uc);
     return;
@@ -1519,10 +1498,15 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
     }
     ThreadHost* th = current_thread();
     if (!th) th = g_tls_th;
-    // A thread that took __disable_threadsignal takes no signal: it runs no frame here, and the
-    // signal stands for the process instead of for this thread, so a peer of it can take it.
-    const bool takes = guest_signal_takes(th);
-    if (vm::in_guest(pc) && th && takes && g_sigact_lock.exchange(1, std::memory_order_acquire) == 0) {
+    // A thread that took __disable_threadsignal takes no signal: it hands the signal onward under
+    // its own number and leaves it blocked here, so Linux gives it to another thread of the
+    // process -- and one waiting in sigsuspend wakes for it without any internal signal.
+    if (guest_signals_off(th)) {
+      sigaddset(&uc->uc_sigmask, sig);
+      kill(getpid(), sig);
+      return;
+    }
+    if (vm::in_guest(pc) && th && g_sigact_lock.exchange(1, std::memory_order_acquire) == 0) {
       GuestSigAction act = g_guest_actions[dsig];
       if (act.handler > 1 && (act.flags & kDarwinSaResethand)) {
         g_guest_actions[dsig] = {};
@@ -1749,11 +1733,6 @@ void install_signal_handlers() {
   sigemptyset(&sa.sa_mask);
   for (int s : {SIGSYS, SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE})
     if (sigaction(s, &sa, nullptr) != 0) fatal("sigaction %d", s);
-  // kWakeSignal: a peer woken for bits the process stands with. It has to be caught -- the
-  // handler does nothing, so the peer's wait ends; its default action would end the process. It is
-  // installed without SA_RESTART so it ends a blocking host syscall instead of being restarted
-  // behind it: the peer then leaves the call, where call_leave hands it the signal.
-  if (sigaction(kWakeSignal, &sa, nullptr) != 0) fatal("sigaction %d", kWakeSignal);
   sa.sa_flags |= SA_RESTART;
   if (sigaction(kDumpSignal, &sa, nullptr) != 0) fatal("sigaction %d", kDumpSignal);
   if (sigaction(kSuspendSignal, &sa, nullptr) != 0) fatal("sigaction %d", kSuspendSignal);
@@ -1867,40 +1846,17 @@ int guest_sigprocmask(ThreadHost* th, int how, uint64_t set_addr, uint64_t oset_
 int guest_sigsuspend(ThreadHost* th, uint32_t dmask) {
   dmask &= ~kUncatchableDarwinMask;
   const uint32_t old_dmask = th ? th->guest_sigmask : read_host_sigmask_darwin();
-  // Block every signal that can end this wait -- the deliverable ones and the wake a peer of a
-  // thread that took __disable_threadsignal sends -- before the queue is looked at, so one that
-  // arrives right before ::sigsuspend stays pending and ends the wait instead of being missed.
+  // Block every deliverable signal before the queue is looked at, so one that arrives right before
+  // ::sigsuspend stays pending and ends the wait instead of being missed.
   sigset_t all_deliv{}, saved_lmask{}, lmask{};
   sigemptyset(&all_deliv);
   for (int dsig : kDeliverableDarwinSigs) {
     int lsig = proc::darwin_signal_to_linux(dsig);
     if (lsig > 0) sigaddset(&all_deliv, lsig);
   }
-  sigaddset(&all_deliv, kWakeSignal);
   pthread_sigmask(SIG_BLOCK, &all_deliv, &saved_lmask);
   lmask = saved_lmask;
   apply_darwin_mask_to_sigset(dmask, &lmask);
-  sigaddset(&lmask, kWakeSignal);
-  // Publish the mask this thread waits with, so a hand-off finds it: XNU lets a thread waiting for
-  // a signal take it even where its own mask blocks it.
-  if (th) {
-    __atomic_store_n(&th->sigsuspend_wait_mask, dmask, __ATOMIC_RELEASE);
-    __atomic_store_n(&th->sigsuspend_waiting, 1, __ATOMIC_RELEASE);
-  }
-  // A thread that took __disable_threadsignal takes no signal at all, so its wait ends at once
-  // rather than standing on bits it can never take. Every deliverable signal stays blocked in the
-  // mask that is restored: sigaddset adds them, while sigdelset would open them where one could
-  // land on it.
-  if (guest_signals_off(th)) {
-    sigset_t restore = saved_lmask;
-    for (int dsig : kDeliverableDarwinSigs) {
-      int lsig = proc::darwin_signal_to_linux(dsig);
-      if (lsig > 0) sigaddset(&restore, lsig);
-    }
-    pthread_sigmask(SIG_SETMASK, &restore, nullptr);
-    if (th) __atomic_store_n(&th->sigsuspend_waiting, 0, __ATOMIC_RELEASE);
-    return d::EINTR_;
-  }
 
   for (;;) {
     if (__atomic_exchange_n(&g_need_reap_children, 0, __ATOMIC_ACQ_REL) ||
@@ -1915,10 +1871,7 @@ int guest_sigsuspend(ThreadHost* th, uint32_t dmask) {
         th->sigsuspend_restore_mask = old_dmask;
         th->sigsuspend_temp_mask = dmask;
         th->has_sigsuspend_restore = 1;
-        __atomic_store_n(&th->sigsuspend_waiting, 0, __ATOMIC_RELEASE);
       }
-      // A thread that took the call never comes here: it takes no signal, so its wait ends before
-      // the queue is looked at and its mask is put back as it was.
       pthread_sigmask(SIG_SETMASK, &saved_lmask, nullptr);
       return d::EINTR_;
     }
@@ -2028,32 +1981,19 @@ bool guest_sigchld_autoreap() {
   return g_sigchld_autoreap.load(std::memory_order_acquire);
 }
 
-// Wakes one thread per bit the process now stands with, so one waiting in sigsuspend looks at the
-// queue instead of sleeping on a signal Linux already delivered. The signal's own information stays
-// as it was and the bits are a mask, so no delivery is duplicated, and only the thread the process
-// would give the signal to is woken -- no other thread's poll or select wait is cut short for a
-// signal it cannot take. The blocks are held while they are read and signalled: a thread that ends
-// meanwhile keeps its block (it is neither unmapped nor given to a new thread) until this is let go.
-void guest_wake_peers(const ThreadHost* self, uint32_t bits) {
-  RetiredHold h;
-  uint32_t left = bits;
-  for (int i = 0; i < kMaxLive && left != 0; ++i) {
-    ThreadHost* th = g_live[i].load(std::memory_order_acquire);
-    if (th == self || !guest_signal_peer_takes(th, left)) continue;
-    const uint32_t bit = left & static_cast<uint32_t>(-left);
-    if (syscall(SYS_tgkill, getpid(), th->host_tid, kWakeSignal) != 0 && errno != ESRCH)
-      logf("ikernel: cannot wake thread %d for a signal it can take (errno %d)", th->host_tid, errno);
-    left &= ~bit;
-  }
-}
-
 // __disable_threadsignal (syscall 331) as the kernel calls it: one operation, so a signal cannot
-// slip between blocking the host thread and the state change that publishes it.
+// slip between blocking the host thread and the state change that publishes it. What the thread
+// held goes onward under its own signal number: this thread has those blocked, so Linux chooses
+// another thread of the process for it -- one sleeping in sigsuspend with the signal unblocked, or
+// blocked in read -- and holds it for the process until one can take it.
 void guest_disable_threadsignal_stop(ThreadHost* th) {
   if (!th) return;
   block_guest_signals_on_host();
   const uint32_t held = guest_disable_threadsignal(th);
-  if (held) guest_wake_peers(th, held);
+  for (uint32_t bit = held; bit != 0; bit &= ~static_cast<uint32_t>(-bit)) {
+    const int lsig = proc::darwin_signal_to_linux(static_cast<int>(32 - __builtin_clz(bit)));
+    if (lsig > 0) kill(getpid(), lsig);
+  }
 }
 
 void guest_signals_set_mask(ThreadHost* th, uint32_t dmask) {
