@@ -1632,13 +1632,15 @@ public final class SettingsActivity extends Activity {
     }
 
     /**
-     * How many options the file holds (files/ikernel.args), which the guest's home names. A value
-     * on its own line is not an option, so the lines starting with a dash are the ones counted.
+     * How many options the file holds (files/ikernel.args), which the guest's home names. A file
+     * whose lines are none of them options is not the guest's own defaults — the lines still reach
+     * ikernel as they are — so it says what the file holds instead of saying *None*.
      */
     private String guestOptionsDetail() {
-        int options = 0;
-        for (String line : Kernel.lines(new java.io.File(Kernel.home(this), "ikernel.args")))
-            if (line.startsWith("-")) options++;
+        java.util.List<String> args = Kernel.lines(new java.io.File(Kernel.home(this), "ikernel.args"));
+        int options = GuestOptions.options(args);
+        if (options == 0 && !args.isEmpty())
+            return getString(R.string.guest_options_not_options, args.size());
         return options == 0 ? getString(R.string.guest_options_none)
                             : getString(R.string.guest_options_arguments, options);
     }

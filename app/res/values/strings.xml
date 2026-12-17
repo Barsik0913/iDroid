@@ -374,6 +374,7 @@
     <string name="guest_options_title">Kernel options</string>
     <string name="guest_options_none">None: the guest\'s own defaults</string>
     <string name="guest_options_arguments">%1$d options in this file</string>
+    <string name="guest_options_not_options">This file holds %1$d lines, none of them options</string>
     <string name="guest_options_detail">What the guest is told, one option per line. The app gives the rest itself. Safe mode on iPhone reads none of this file, so a mistyped option cannot lock the system out.</string>
     <string name="guest_options_help">What the guest\'s processes say while the system boots and runs. Leave it empty unless something is failing: a log of the detailed categories can reach hundreds of megabytes.</string>
     <string name="guest_options_note">Applies at the next start. Share logs sends this file and the end of the log rather than all of it.</string>

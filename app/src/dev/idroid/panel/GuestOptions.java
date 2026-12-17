@@ -75,6 +75,28 @@ final class GuestOptions {
           + "--hevc-decoder\n";
 
     /**
+     * How many of the arguments are options: the ones starting with a dash, since a value on its
+     * own line belongs to the flag before it. The rest still reach ikernel as they are, so a file
+     * holding no options is not the guest's own defaults.
+     */
+    static int options(List<String> args) {
+        int count = 0;
+        if (args != null)
+            for (String arg : args)
+                if (arg.startsWith("-")) count++;
+        return count;
+    }
+
+    /** The options kernel/main.cpp's option loop reads alone, without a value after them. */
+    private static final java.util.Set<String> ALONE = new java.util.HashSet<>(java.util.Arrays.asList(
+            "--no-qos-nice", "--pacga-trap", "--avc-decoder", "--hevc-decoder"));
+
+    /** Whether an option takes its value on the line after it. */
+    static boolean takesValue(String option) {
+        return option.startsWith("-") && !ALONE.contains(option);
+    }
+
+    /**
      * Writes the file, one argument per line, replaced whole so a boot cannot read half of it.
      * Nothing left removes it: the file is absent normally, and safe mode on iPhone reads none.
      */

@@ -32,24 +32,36 @@ public final class GuestOptionsTest {
         check(GuestOptions.arguments("   \n\n").isEmpty(), "blanks only");
         check(GuestOptions.arguments(null).isEmpty(), "nothing typed");
 
+        // Only the lines starting with a dash are options, and a file holding none of them is not
+        // the guest's own defaults, since its lines still reach ikernel.
+        check(GuestOptions.options(GuestOptions.arguments("--log trap\nmissing\n--only Safari\n")) == 2,
+                "the options among the arguments");
+        check(GuestOptions.options(GuestOptions.arguments("trap,missing\n")) == 0,
+                "a file whose lines are none of them options");
+        check(GuestOptions.options(null) == 0, "no file");
+
         checkText(GuestOptions.arguments("--log trap\n--sileo\n"), "--log trap\n--sileo", "a round trip");
         checkText(GuestOptions.arguments(""), "", "nothing typed");
         checkText(null, "", "no arguments");
 
         // Every line of the reference is one argument as kernel/main.cpp's option loop reads it,
         // so copying a line cannot give ikernel an argument it rejects through usage(): a flag and
-        // its value on separate lines, and a value always following the flag that takes it.
+        // its value on separate lines, a value always following the flag that takes it, and the
+        // options that take no value never given one.
         String[] lines = GuestOptions.OPTIONS.split("\n");
-        boolean afterFlag = false;
-        for (String line : lines) {
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
             check(line.indexOf(' ') < 0, "one argument per line: " + line);
-            if (line.startsWith("-")) {
-                afterFlag = true;
-            } else {
-                check(afterFlag, "a value follows its flag: " + line);
-                afterFlag = false;
+            if (!line.startsWith("-")) {
+                check(i > 0 && lines[i - 1].startsWith("-"), "a value follows its flag: " + line);
+                continue;
             }
+            if (GuestOptions.takesValue(line))
+                check(i + 1 < lines.length && !lines[i + 1].startsWith("-"),
+                        "an option that takes a value has one after it: " + line);
         }
+        check(!GuestOptions.takesValue("--no-qos-nice"), "an option read alone takes no value");
+        check(GuestOptions.takesValue("--log"), "an option with a value");
 
         File dir = Files.createTempDirectory("ikernel-args").toFile();
         File file = new File(dir, "ikernel.args");
