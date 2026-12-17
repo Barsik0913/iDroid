@@ -1626,19 +1626,86 @@ public final class SettingsActivity extends Activity {
         row(g, getString(R.string.exit_title), getString(R.string.exit_detail), v -> ExitReport.preview(this));
         if (Device.current(this).ios())
             row(g, getString(R.string.crashes_title), getString(R.string.crashes_detail), v -> showCrashes());
-        android.content.SharedPreferences logging = getSharedPreferences(GuestLogging.PREFS, MODE_PRIVATE);
-        boolean logVerbose = logging.getBoolean(GuestLogging.KEY_VERBOSE, false);
-        ui.switchRow(g, getString(R.string.guest_log_title), getString(R.string.guest_log_detail),
-                logVerbose, (b, checked) -> {
-                    logging.edit().putBoolean(GuestLogging.KEY_VERBOSE, checked).apply();
-                    b.post(this::render);  // the detailed categories follow the switch above them
-                });
-        if (logVerbose)
-            ui.switchRow(g, getString(R.string.guest_log_detailed_title),
-                    getString(R.string.guest_log_detailed_detail),
-                    logging.getBoolean(GuestLogging.KEY_DETAILED, false),
-                    (b, checked) -> logging.edit().putBoolean(GuestLogging.KEY_DETAILED, checked).apply());
-        ui.footer(g, getString(R.string.guest_log_note));
+        ui.row(g, getString(R.string.guest_options_title), guestOptionsDetail(),
+                R.string.guest_options_help, v -> editGuestOptions());
+        ui.footer(g, getString(R.string.guest_options_note));
+    }
+
+    /** How many arguments ikernel is told at the next start (files/ikernel.args). */
+    private String guestOptionsDetail() {
+        int arguments = Kernel.lines(new java.io.File(Kernel.home(this), "ikernel.args")).size();
+        return arguments == 0 ? getString(R.string.guest_options_none)
+                              : getString(R.string.guest_options_arguments, arguments);
+    }
+
+    /**
+     * Types ikernel's arguments (files/ikernel.args), one per line as Kernel.lines reads them,
+     * with what the boot will be told under the field while it is typed. Safe mode reads none
+     * of it, so a mistyped option cannot lock the system out.
+     */
+    private void editGuestOptions() {
+        java.io.File file = new java.io.File(Kernel.home(this), "ikernel.args");
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(24), dp(8), dp(24), dp(4));
+        label(content, getString(R.string.guest_options_detail), 14, GREY);
+        EditText edit = new EditText(this);
+        edit.setMaxLines(8);
+        edit.setTextSize(13);
+        edit.setSaveEnabled(false);
+        edit.setTypeface(Typeface.MONOSPACE);
+        edit.setTextColor(WHITE);
+        edit.setHintTextColor(GREY);
+        edit.setBackgroundResource(R.drawable.dialog_input_bg);
+        edit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        edit.setText(GuestOptions.text(Kernel.lines(file)));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(12);
+        content.addView(edit, lp);
+        TextView preview = ui.code(content, "");
+        edit.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            public void afterTextChanged(android.text.Editable s) {
+                java.util.List<String> arguments = GuestOptions.arguments(s.toString());
+                preview.setText(arguments.isEmpty() ? getString(R.string.guest_options_preview_empty)
+                                                  : GuestOptions.text(arguments));
+            }
+        });
+        ui.paragraph(content, getString(R.string.guest_options_example));
+        ui.code(content, GuestOptions.OPTIONS);
+        ui.paragraph(content, getString(R.string.guest_options_warning));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(content);
+
+        AlertDialog dialog = Dialogs.builder(this)
+                .setTitle(R.string.guest_options_title)
+                .setView(scroll)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setNeutralButton(R.string.guest_options_clear, null)
+                .setPositiveButton(R.string.guest_options_save, null)
+                .create();
+        dialog.setOnShowListener(d -> {
+            dialog.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+                edit.setText("");
+                edit.setError(null);
+            });
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                try {
+                    GuestOptions.save(file, edit.getText().toString());
+                } catch (IOException | RuntimeException e) {
+                    android.widget.Toast.makeText(this,
+                            getString(R.string.guest_options_failed, String.valueOf(e.getMessage())),
+                            android.widget.Toast.LENGTH_LONG).show();
+                    return;
+                }
+                dialog.dismiss();
+                render();
+            });
+        });
+        dialog.show();
     }
 
     private void chooseLanguage() {

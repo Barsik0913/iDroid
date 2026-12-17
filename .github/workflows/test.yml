@@ -212,14 +212,14 @@ jobs:
             app/src/dev/idroid/panel/UpdateSite.java app/src/dev/idroid/panel/UpdateFeed.java \
             tests/android/UpdateSiteTest.java tests/android/UpdateFeedTest.java \
             app/src/dev/idroid/panel/NetworkSummary.java tests/host/NetworkSummaryTest.java \
-            app/src/dev/idroid/panel/GuestLogging.java tests/host/GuestLoggingTest.java
+            app/src/dev/idroid/panel/GuestOptions.java tests/host/GuestOptionsTest.java
           for cls in SileoBootstrapTest PhoneDisplayTest PosterCacheTest MacDesktopTest ScrollPacingTest MacKeyMapTest \
                      ExternalTrackpadTest AvcProtocolTest TorchLinkTest FirmwareChunkLogTest \
                      FirmwareConnectionsTest IpaSpaceTest IpaPayloadTest \
                      InstallJobsTest MotionAxesTest BundleAssetsTest FirmwareRangeTest PanelOutboxTest VolumeKeysTest \
                      OrientationLockSyncTest IosFileTreeTest FirmwareStagingTest AppCrashesTest \
                      BootStatsTest GpuCacheKeyTest BootWaitTest CameraYuvTest ExitSummaryTest HapticDetectorTest NetworkReportTest \
-                     UpdateSiteTest UpdateFeedTest NetworkSummaryTest MacKeyMapCharTest GuestLoggingTest; do
+                     UpdateSiteTest UpdateFeedTest NetworkSummaryTest MacKeyMapCharTest GuestOptionsTest; do
             java -cp build/host/java-classes "dev.idroid.panel.$cls"
           done
           ANDROID_JAR="$(ls "$ANDROID_HOME"/platforms/android-*/android.jar | sort -V | tail -1)"

@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package dev.idroid.panel;
+
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.List;
+
+/**
+ * The options the field types and the file it writes, as Kernel.lines reads them back: the lines
+ * survive the round trip, blanks and padding do not, and clearing the field removes the file so
+ * the boot returns to its own defaults.
+ */
+public final class GuestOptionsTest {
+    private static void check(boolean pass, String what) {
+        if (!pass) throw new AssertionError(what);
+    }
+
+    private static void checkText(List<String> args, String expected, String what) {
+        String text = GuestOptions.text(args);
+        check(expected.equals(text), what + ": " + text);
+    }
+
+    public static void main(String[] args) throws Exception {
+        // The field's own lines: padding, blank lines and Windows' newlines dropped as Kernel drops them.
+        check(GuestOptions.arguments("--log load,missing\n  --scratch /sd/logs  \n\n--only Safari\n").size() == 3,
+                "three arguments");
+        check("--scratch /sd/logs".equals(GuestOptions.arguments("  --scratch /sd/logs  ").get(0)),
+                "a padded argument is trimmed");
+        check(GuestOptions.arguments("--log vm\r\n--sileo\r\n").size() == 2, "a carriage return is dropped");
+        check(GuestOptions.arguments("   \n\n").isEmpty(), "blanks only");
+        check(GuestOptions.arguments(null).isEmpty(), "nothing typed");
+
+        checkText(GuestOptions.arguments("--log trap\n--sileo\n"), "--log trap\n--sileo", "a round trip");
+        checkText(GuestOptions.arguments(""), "", "nothing typed");
+        checkText(null, "", "no arguments");
+
+        File dir = Files.createTempDirectory("ikernel-args").toFile();
+        File file = new File(dir, "ikernel.args");
+        try {
+            GuestOptions.save(file, "--log trap,missing\n--probe-after 2000\n");
+            String body = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+            check("--log trap,missing\n--probe-after 2000\n".equals(body), "one argument per line");
+            check(GuestOptions.arguments(body).size() == 2, "read back as arguments");
+
+            // Replaced whole, so a boot cannot read half of what was typed.
+            GuestOptions.save(file, "  --sileo  \n");
+            check("--sileo\n".equals(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8)),
+                    "the file is replaced whole");
+
+            GuestOptions.save(file, "   \n");
+            check(!file.exists(), "clearing removes the file");
+            GuestOptions.save(new File(dir, "missing/ikernel.args"), "");
+            check(!new File(dir, "missing").exists(), "nothing to remove");
+
+            File nested = new File(dir, "mac/ikernel.args");
+            GuestOptions.save(nested, "--log frames\n");
+            check("--log frames\n".equals(new String(Files.readAllBytes(nested.toPath()), StandardCharsets.UTF_8)),
+                    "the directory is created");
+            Files.delete(nested.toPath());
+        } finally {
+            Files.deleteIfExists(new File(dir, "mac").toPath());
+            Files.deleteIfExists(file.toPath());
+            Files.deleteIfExists(dir.toPath());
+        }
+        System.out.println("GuestOptionsTest passed");
+    }
+}
