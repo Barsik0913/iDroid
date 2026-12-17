@@ -5,6 +5,10 @@
 #include <pthread.h>
 #include <ucontext.h>
 
+// The process-wide pending Darwin signal bits (signals.cpp): a signal meant for the process, or
+// one landing on a thread that took __disable_threadsignal, stands here for a thread to take.
+extern "C" uint32_t g_pending_guest_sigs;
+
 namespace idroid {
 
 // At the base of every guest thread's 256 KiB-aligned alternate signal stack.
@@ -144,12 +148,19 @@ void guest_signals_on_exec(ThreadHost* th);
 
 // __disable_threadsignal (syscall 331) on the calling thread: from then on no signal is delivered
 // to it. XNU marks the thread's mask invalid (UT_NO_SIGMASK, "exited thread; invalid sigmask") and
-// skips its delivery, leaving what was pending for it where it is; a signal aimed at the process
-// goes to another thread of it instead. Kept inline here so tests/host can run it.
+// skips its delivery; a signal aimed at the process goes to another thread of it instead, so what
+// was pending for this thread stands for the process here rather than being stranded on a thread
+// that takes no more signals. Kept inline here so tests/host can run it.
 inline void guest_disable_threadsignal(ThreadHost* th) {
   if (!th) return;
+  const uint32_t held = __atomic_exchange_n(&th->pending_sigs, 0, __ATOMIC_ACQ_REL);
   th->signals_off = 1;
+  if (held) __atomic_fetch_or(&g_pending_guest_sigs, held, __ATOMIC_RELEASE);
 }
+// Stops Linux choosing this thread for guest signals it can no longer take, so a peer of it takes
+// them instead: a signal Linux aims at a thread that blocks them in its mask arrives at another
+// thread of the process, which is what wakes one waiting in sigsuspend.
+void guest_thread_signals_stop_on_host(ThreadHost* th);
 inline bool guest_signals_off(const ThreadHost* th) { return th != nullptr && th->signals_off != 0; }
 // Whether a guest signal that landed on a thread is that thread's to take. A thread that took
 // __disable_threadsignal takes none, so the signal stands for the process for a peer to take.

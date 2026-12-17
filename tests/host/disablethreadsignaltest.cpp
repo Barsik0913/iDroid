@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Host test of __disable_threadsignal (syscall 331, kernel/signals.h): the thread stops taking
-// any signal, and nothing else about it changes -- what was pending for it stays where it is, its
-// blocked mask and its suspend count are left alone, and another thread of the process still takes
-// the signals meant for the process. The reset the kernel runs when it hands a block out is
-// exercised on a block a thread had turned off, so a block used before cannot leave its next
-// thread unable to receive signals.
+// any signal, and nothing else about it changes -- its blocked mask and its suspend count are
+// left alone. What was pending for it does not strand on it: it stands for the process, so a peer
+// of it has the signal pending and takes it, and the reset the kernel runs when it hands a block
+// out is exercised on a block a thread had turned off, so a block used before cannot leave its
+// next thread unable to receive signals.
 //   scripts/test-host.sh
 #include <cstdio>
 
 #include "../../kernel/signals.h"
+
+// The process-wide bits the helpers below write to. This test links on its own, so it provides
+// the one kernel/signals.cpp defines.
+uint32_t g_pending_guest_sigs = 0;
 
 namespace {
 
@@ -52,19 +56,31 @@ int main() {
   th.pending_sigs = held;
   guest_disable_threadsignal(&th);
   check(guest_signals_off(&th), "the thread no longer takes signals");
-  check(th.pending_sigs == held, "what was pending for it stays where it is, nothing is dropped");
+  check(th.pending_sigs == 0, "nothing is left pending on a thread that takes no more signals");
+  check(g_pending_guest_sigs == held, "what was pending for it stands for the process, not stranded on it");
   check(th.guest_sigmask == 0x4 && th.suspend_count == 1,
         "its blocked mask and its suspend count are left as they were");
 
-  // Calling it again changes nothing: still off, and what it had pending is still there.
+  // Calling it again changes nothing: still off, and the process's bits are not doubled.
   guest_disable_threadsignal(&th);
-  check(guest_signals_off(&th) && th.pending_sigs == held,
-        "calling it twice leaves the thread off with what it had still pending");
+  check(guest_signals_off(&th) && g_pending_guest_sigs == held,
+        "calling it twice leaves the thread off without doubling what stands for the process");
 
-  // A signal meant for the process is another thread's to take, not the disabled thread's.
+  // The signal is a peer's to take, not the disabled thread's: a peer with it unblocked has it
+  // pending for it, which is how one waiting in sigsuspend wakes and runs the handler.
   ThreadHost peer = prepare();
   check(!guest_signal_takes(&th) && guest_signal_takes(&peer),
         "a disabled thread takes no signal while a peer of it still does");
+  check(((peer.pending_sigs | g_pending_guest_sigs) & ~peer.guest_sigmask) != 0,
+        "a peer of the disabled thread has the signal the process stands with pending for it");
+
+  // A signal that lands after the call stands for the process too, so a peer takes it.
+  g_pending_guest_sigs = 0;
+  ThreadHost other = prepare();
+  guest_disable_threadsignal(&other);
+  __atomic_fetch_or(&g_pending_guest_sigs, 1u << 1 /*SIGINT*/, __ATOMIC_RELEASE);
+  check(other.pending_sigs == 0 && ((other.pending_sigs | g_pending_guest_sigs) & ~other.guest_sigmask) != 0,
+        "a signal landing after the call stands for the process and a peer can take it");
 
   // A null thread is no thread: the call is a no-op and nothing reads as off.
   guest_disable_threadsignal(nullptr);
@@ -73,6 +89,7 @@ int main() {
   // The reset a handed-out block gets: a block a thread turned off starts its next thread taking
   // signals, with nothing pending for it and the mask and suspend count it came with untouched.
   ThreadHost reused = prepare();
+  g_pending_guest_sigs = 0;
   reused.pending_sigs = 1u << 13;
   guest_disable_threadsignal(&reused);
   guest_thread_signals_reset(&reused);

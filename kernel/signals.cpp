@@ -336,7 +336,21 @@ fpsimd_context* find_fpsimd(mcontext_t& m) {
   return nullptr;
 }
 
-void sync_host_sigmask(uint32_t dmask) {
+// A thread that took __disable_threadsignal takes no guest signal, so its host thread blocks
+// every guest signal it can no longer take: Linux then stops choosing it for a signal aimed at
+// the process and gives it to a peer instead, which is also what wakes a peer waiting in
+// sigsuspend (a signal Linux aims at a thread arrives only where the mask lets it in).
+static void block_guest_signals_on_host() {
+  sigset_t all{};
+  sigemptyset(&all);
+  for (int dsig : kDeliverableDarwinSigs) {
+    int lsig = proc::darwin_signal_to_linux(dsig);
+    if (lsig > 0) sigaddset(&all, lsig);
+  }
+  pthread_sigmask(SIG_BLOCK, &all, nullptr);
+}
+
+void sync_host_sigmask(uint32_t dmask, ThreadHost* th) {
   sigset_t add{}, del{};
   sigemptyset(&add);
   sigemptyset(&del);
@@ -348,6 +362,7 @@ void sync_host_sigmask(uint32_t dmask) {
   }
   pthread_sigmask(SIG_BLOCK, &add, nullptr);
   pthread_sigmask(SIG_UNBLOCK, &del, nullptr);
+  if (guest_signals_off(th)) block_guest_signals_on_host();
 }
 
 uint32_t read_host_sigmask_darwin() {
@@ -441,7 +456,7 @@ bool deliver_guest_signal_frame(ThreadHost* th, ucontext_t* uc, int dsig, const 
   if (from_host_signal) {
     apply_darwin_mask_to_sigset(new_dmask, &uc->uc_sigmask);
   } else {
-    sync_host_sigmask(new_dmask);
+    sync_host_sigmask(new_dmask, th);
   }
 
   const uint64_t orig_pc = m.pc;
@@ -1822,7 +1837,7 @@ int guest_sigprocmask(ThreadHost* th, int how, uint64_t set_addr, uint64_t oset_
     else if (how == 2 /*SIG_UNBLOCK*/) next = old & ~dmask;
     else next = dmask;
     if (th) th->guest_sigmask = next;
-    sync_host_sigmask(next);
+    sync_host_sigmask(next, th);
   }
   return 0;
 }
@@ -1857,6 +1872,7 @@ int guest_sigsuspend(ThreadHost* th, uint32_t dmask) {
         th->has_sigsuspend_restore = 1;
       }
       pthread_sigmask(SIG_SETMASK, &saved_lmask, nullptr);
+      if (guest_signals_off(th)) block_guest_signals_on_host();
       return d::EINTR_;
     }
     ::sigsuspend(&lmask);
@@ -1944,7 +1960,7 @@ bool guest_sigreturn(ThreadHost* th, ucontext_t* uc, uint64_t uctx_addr, int inf
     th->on_altstack = (duc.uc_onstack != 0) ? 1 : 0;
     th->guest_sigmask = restored_mask;
   }
-  sync_host_sigmask(restored_mask);
+  sync_host_sigmask(restored_mask, th);
   return true;
 }
 
@@ -1965,10 +1981,17 @@ bool guest_sigchld_autoreap() {
   return g_sigchld_autoreap.load(std::memory_order_acquire);
 }
 
+// __disable_threadsignal (syscall 331), as the kernel calls it alongside the state change above:
+// the host thread stops taking guest signals this thread can no longer take.
+void guest_thread_signals_stop_on_host(ThreadHost* th) {
+  if (!th) return;
+  block_guest_signals_on_host();
+}
+
 void guest_signals_set_mask(ThreadHost* th, uint32_t dmask) {
   dmask &= ~kUncatchableDarwinMask;
   if (th) th->guest_sigmask = dmask;
-  sync_host_sigmask(dmask);
+  sync_host_sigmask(dmask, th);
 }
 
 void guest_signals_reset_default(uint32_t dmask) {
