@@ -137,6 +137,15 @@ int remove_one(const char* p, const struct stat*, int type, struct FTW*) {
 
 void remove_tree(const char* host) { nftw(host, remove_one, 32, FTW_DEPTH | FTW_PHYS); }
 
+// Strip com.apple.quarantine from every file in the unpacked volume, so Gatekeeper
+// does not check their code signatures. The guest macOS has no notary/XProtect to
+// validate them, and a signed app from a downloaded image is reported as damaged.
+int strip_quarantine_one(const char* p, const struct stat*, int, struct FTW*) {
+  removexattr(p, "com.apple.quarantine");
+  return 0;
+}
+void strip_quarantine_tree(const char* host) { nftw(host, strip_quarantine_one, 32, FTW_PHYS); }
+
 // An attach's or eject's hidden folder of /Volumes (host), counted while it may be there
 // (trap::hidden_folder_made): until it is gone at the end, or for good if it could not all be
 // removed (a boot removes it) or this process is killed first.
@@ -440,6 +449,7 @@ const char* g_fwprep = nullptr;
     snprintf(error, error_cap, "%s", msg.c_str());
     return e;
   }
+  strip_quarantine_tree(staging);
   for (char& c : name)
     if (c == '/') c = ':';
   // The volume's folder marked as this attachment's (kMarkAttr), for a boot to know it.
